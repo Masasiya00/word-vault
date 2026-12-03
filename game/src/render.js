@@ -1,7 +1,8 @@
-// Drawing only: the world's state and the current screen in, pixels out. The 1280x720 playfield
-// is scaled to fit the window and centred, the margin filled with the backdrop colour. Flat
-// shapes and canvas text for the HUD, the letter tiles and the panels. The bank tiles and the
-// buttons live at fixed logical spots, so the same rectangles answer clicks.
+// Drawing only: the world's state and the current screen in, pixels out. The 1280x720
+// playfield is scaled to fit the window and centred, the margin filled with the backdrop
+// colour. Flat shapes and canvas text for the HUD, the letter tiles and the panels. The
+// bank tiles and the buttons live at fixed logical spots, so the same rectangles answer
+// clicks.
 
 import { FIELD, FONT, PALETTE, VAULTS_PER_GAME, rankTitle } from './config.js';
 
@@ -15,6 +16,7 @@ const PANEL = { width: 1000, line: 32 };
 export const STEAL_RECT = { x: 480, y: 420, width: 140, height: 54 };
 export const CLEAR_RECT = { x: 660, y: 420, width: 140, height: 54 };
 
+/** A label whose text is rebuilt only when its number changes. */
 function cachedLabel(prefix) {
   let value = -1;
   let text = '';
@@ -45,7 +47,9 @@ export function bankTileRects(state) {
 /** Which bank tile, if any, holds the logical point (x, y). */
 export function tileAt(state, x, y) {
   for (const rect of bankTileRects(state)) {
-    if (x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height) return rect.index;
+    if (x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height) {
+      return rect.index;
+    }
   }
   return -1;
 }
@@ -53,7 +57,9 @@ export function tileAt(state, x, y) {
 /** Which button, if any, holds the logical point (x, y): 'steal', 'clear' or null. */
 export function buttonAt(x, y) {
   for (const [name, rect] of [['steal', STEAL_RECT], ['clear', CLEAR_RECT]]) {
-    if (x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height) return name;
+    if (x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height) {
+      return name;
+    }
   }
   return null;
 }

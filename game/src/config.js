@@ -1,40 +1,42 @@
-// Every tuning number and colour in one place. The playfield is a fixed 1280x720 logical area;
-// the renderer scales it to the window, so no rule below depends on the screen size.
+// All tuning numbers and colours live here, in one place. The playfield is a fixed
+// 1280x720 logical area; the renderer scales it to fit the window, so no number below
+// depends on the size of the screen it ends up on.
 
 export const FIELD = { width: 1280, height: 720 };
 
-/** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
+/** One simulation step, in seconds: the world ticks 60 times a second on any display. */
 export const STEP = 1 / 60;
 
-/** Seconds on the clock when a vault opens; the vault ends when it reaches zero. */
+/** Seconds on the clock when a vault opens; the vault ends when the clock hits zero. */
 export const VAULT_TIME = 90;
 
-/** Vaults (rounds) in one game. */
+/** Vaults (rounds) in a single game. */
 export const VAULTS_PER_GAME = 3;
 
-/** A stolen word must be at least this long. */
+/** A stolen word has to be at least this many letters long. */
 export const MIN_WORD = 3;
 
-/** Points for a stolen word: 10 per letter, plus a length bonus. */
+// Scoring: 10 points a letter, a bonus for long words, and a multiplier for alarmed
+// letters, plus a combo that grows with every word stolen in a row.
 export const POINTS_PER_LETTER = 10;
 export const BONUS_LONG = 25;
 export const BONUS_LONG_AT = 6;
 export const BONUS_HUGE = 50;
 export const BONUS_HUGE_AT = 8;
 
-/** An alarmed letter in a stolen word multiplies that word's points by this. */
+/** An alarmed letter inside a stolen word multiplies that word's points by this. */
 export const ALARM_POINTS_MULT = 1.5;
 
-/** Each alarmed letter stolen raises the alarm meter by this many percent. */
+/** Each alarmed letter stolen pushes the alarm meter up by this many percent. */
 export const ALARM_PER_LETTER = 20;
 
-/** Each further word in a row without a miss multiplies points by 1 + this per word. */
+/** Each word after the first in an unbroken run multiplies points by 1 + this per word. */
 export const COMBO_STEP = 0.25;
 
 /** Bonus for spending every letter of a vault's bank before the clock or the alarm ends it. */
 export const GETAWAY_BONUS = 100;
 
-/** Rank titles for the game-over screen, by total score. */
+/** Rank titles on the game-over screen, by total score (first match wins). */
 export const RANKS = [
   { at: 1800, title: 'LEGEND OF THE VAULT' },
   { at: 1200, title: 'MASTER THIEF' },
@@ -44,7 +46,9 @@ export const RANKS = [
 ];
 
 export function rankTitle(score) {
-  for (const rank of RANKS) if (score >= rank.at) return rank.title;
+  for (const rank of RANKS) {
+    if (score >= rank.at) return rank.title;
+  }
   return RANKS[RANKS.length - 1].title;
 }
 

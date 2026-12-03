@@ -1,10 +1,12 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s steps
-// (several in a slow frame, none in a fast one), and the renderer paints what is there. The game
-// moves between four screens: title, play, paused and game over. The dictionary loads first,
-// from game/data/words.txt over the same origin, so no shot or game ever starts without it.
+// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s
+// steps (several in a slow frame, none in a fast one), and the renderer paints what is
+// there. The game moves between four screens: title, play, paused and game over. The
+// dictionary loads first, from game/data/words.txt over the same origin, so no shot or
+// game ever starts without it.
 //
-// ?seed=N fixes the vaults and the alarmed letters. ?shot=start|play|end (with &seed=N) stages
-// that scene instead of running the loop, paints it twice and sets window.__shotReady.
+// ?seed=N fixes the vaults and the alarmed letters. ?shot=start|play|end (with &seed=N)
+// stages that scene instead of running the loop, paints it twice and sets
+// window.__shotReady.
 import { BEST_KEY, STEP } from './config.js';
 import { createRandom } from './random.js';
 import { createWorld, EVENT_INVALID, EVENT_VAULT_END, EVENT_WORD } from './world.js';
@@ -63,7 +65,10 @@ async function loadDictionary() {
   const response = await fetch('data/words.txt');
   if (!response.ok) throw new Error(`dictionary fetch failed: ${response.status}`);
   const text = await response.text();
-  const words = text.split('\n').map((line) => line.trim().toLowerCase()).filter((word) => word !== '');
+  const words = text
+    .split('\n')
+    .map((line) => line.trim().toLowerCase())
+    .filter((word) => word !== '');
   world.setDictionary(words);
 }
 
@@ -110,6 +115,17 @@ function runGame() {
     announce(`Game over. Score ${world.state.score}. Best ${best}.`);
   }
 
+  function stealByKeyboard() {
+    const events = world.submitWord();
+    if (events & EVENT_VAULT_END) vaultEndTimer = VAULT_END_PAUSE;
+    if (events & EVENT_WORD) {
+      const lastWord = world.state.found[world.state.found.length - 1];
+      announce(`${lastWord.word} stolen for ${lastWord.points} points.`);
+    } else if (events & EVENT_INVALID) {
+      announce(world.state.message);
+    }
+  }
+
   function handleActions() {
     const actions = input.takeActions();
     const confirm = actions & (ACTION_CONFIRM | ACTION_SUBMIT);
@@ -132,14 +148,7 @@ function runGame() {
     }
     if (!world.state.vaultOver) {
       for (const letter of input.takeLetters()) world.typeLetter(letter);
-      if (actions & ACTION_SUBMIT) {
-        const events = world.submitWord();
-        if (events & EVENT_VAULT_END) vaultEndTimer = VAULT_END_PAUSE;
-        if (events & EVENT_WORD) {
-          const lastWord = world.state.found[world.state.found.length - 1];
-          announce(`${lastWord.word} stolen for ${lastWord.points} points.`);
-        } else if (events & EVENT_INVALID) announce(world.state.message);
-      }
+      if (actions & ACTION_SUBMIT) stealByKeyboard();
       if (actions & ACTION_BACKSPACE) world.backspace();
       if (actions & ACTION_CLEAR) world.clearInput();
     } else {
@@ -158,7 +167,9 @@ function runGame() {
         if (events & EVENT_VAULT_END) vaultEndTimer = VAULT_END_PAUSE;
         if (events & EVENT_WORD) announce('Word stolen.');
         else if (events & EVENT_INVALID) announce(world.state.message);
-      } else if (button === 'clear') world.clearInput();
+      } else if (button === 'clear') {
+        world.clearInput();
+      }
     }
   }
 

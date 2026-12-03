@@ -1,7 +1,8 @@
 // The game's rules and state, with no drawing and no browser in it: the vaults and their
-// letter banks, the word the player is building, the dictionary check, the alarm meter, the
-// clock, the combo and the score. step() advances one fixed step and returns what happened as
-// bit flags, so the caller can react without the world knowing about screens or sound.
+// letter banks, the word the player is building, the dictionary check, the alarm meter,
+// the clock, the combo and the score. step() advances one fixed step and returns what
+// happened as bit flags, so the caller can react without the world knowing about screens
+// or sound.
 
 import {
   ALARM_PER_LETTER,
@@ -28,6 +29,7 @@ export const VAULT_END_GETAWAY = 'getaway';
 export const VAULT_END_BUSTED = 'busted';
 export const VAULT_END_TIME = 'time';
 
+/** Letter counts of a word, as a Map from letter to how many times it appears. */
 function countLetters(word) {
   const counts = new Map();
   for (const letter of word) counts.set(letter, (counts.get(letter) ?? 0) + 1);
@@ -42,7 +44,9 @@ function signature(word) {
 }
 
 function fitsSignature(sig, counts) {
-  for (let index = 0; index < 26; index += 1) if (sig[index] > counts[index]) return false;
+  for (let index = 0; index < 26; index += 1) {
+    if (sig[index] > counts[index]) return false;
+  }
   return true;
 }
 
@@ -294,6 +298,30 @@ export function createWorld(random) {
     state.input = [];
   }
 
+  /** Pick tiles for a word (plain tiles first, alarmed ones after) and return their indexes. */
+  function pickTilesFor(word) {
+    const need = countLetters(word);
+    const picked = [];
+    for (const [letter, total] of need) {
+      let left = total;
+      for (let index = 0; index < state.tiles.length && left > 0; index += 1) {
+        const tile = state.tiles[index];
+        if (!tile.used && !picked.includes(index) && tile.letter === letter && !tile.alarm) {
+          picked.push(index);
+          left -= 1;
+        }
+      }
+      for (let index = 0; index < state.tiles.length && left > 0; index += 1) {
+        const tile = state.tiles[index];
+        if (!tile.used && !picked.includes(index) && tile.letter === letter && tile.alarm) {
+          picked.push(index);
+          left -= 1;
+        }
+      }
+    }
+    return picked;
+  }
+
   /**
    * The best dictionary word the unspent letters can still build, for the autopilot: the
    * longest one whose alarmed letters number `wantAlarm` (or at most `maxAlarm` when
@@ -355,25 +383,7 @@ export function createWorld(random) {
 
   /** Pick a word's tiles (plain tiles first) and leave them selected, without stealing it. */
   function stageWord(word, count = word.length) {
-    const need = countLetters(word);
-    const picked = [];
-    for (const [letter, total] of need) {
-      let left = total;
-      for (let index = 0; index < state.tiles.length && left > 0; index += 1) {
-        const tile = state.tiles[index];
-        if (!tile.used && !picked.includes(index) && tile.letter === letter && !tile.alarm) {
-          picked.push(index);
-          left -= 1;
-        }
-      }
-      for (let index = 0; index < state.tiles.length && left > 0; index += 1) {
-        const tile = state.tiles[index];
-        if (!tile.used && !picked.includes(index) && tile.letter === letter && tile.alarm) {
-          picked.push(index);
-          left -= 1;
-        }
-      }
-    }
+    const picked = pickTilesFor(word);
     if (picked.length !== word.length) return false;
     state.input = picked.slice(0, count);
     return true;
@@ -381,25 +391,7 @@ export function createWorld(random) {
 
   /** Play a word the autopilot found: select its tiles (plain tiles first) and steal it. */
   function playWord(word) {
-    const need = countLetters(word);
-    const picked = [];
-    for (const [letter, count] of need) {
-      let left = count;
-      for (let index = 0; index < state.tiles.length && left > 0; index += 1) {
-        const tile = state.tiles[index];
-        if (!tile.used && !picked.includes(index) && tile.letter === letter && !tile.alarm) {
-          picked.push(index);
-          left -= 1;
-        }
-      }
-      for (let index = 0; index < state.tiles.length && left > 0; index += 1) {
-        const tile = state.tiles[index];
-        if (!tile.used && !picked.includes(index) && tile.letter === letter && tile.alarm) {
-          picked.push(index);
-          left -= 1;
-        }
-      }
-    }
+    const picked = pickTilesFor(word);
     if (picked.length !== word.length) return 0;
     state.input = picked;
     return submitWord();
