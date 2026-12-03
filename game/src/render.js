@@ -151,6 +151,8 @@ export function createRenderer(canvas) {
     const timeText = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
     text(timeText, FIELD.width - 24, 18, 28, seconds <= 15 ? PALETTE.danger : PALETTE.text, 'right', true);
     drawAlarmMeter(state);
+    // The vault word itself, so the bank tiles below read as its letters at a glance.
+    text(`VAULT: ${state.vaultWord}`, FIELD.width / 2, 108, 20, PALETTE.vault, 'center', true);
     context.textBaseline = 'alphabetic';
     if (state.combo >= 2) {
       text(`COMBO x${state.combo}  (+${Math.round((state.combo - 1) * 25)}% points)`, FIELD.width - 24, 140, 22, PALETTE.gold, 'right', true);
