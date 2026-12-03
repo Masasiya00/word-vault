@@ -1,73 +1,77 @@
-// A tiny static server for game/ (Node 22, standard library only), so the entry can be
-// played locally without a build step: `node serve.ts` serves game/ on
-// http://localhost:8080. It sends the MIME types a browser game needs, refuses any path
-// outside game/, and otherwise does nothing clever: this is a development convenience,
-// not a web server for the internet.
-import { createReadStream, statSync } from 'node:fs';
+// Word Vault — a small static file server for playing the game locally.
+//
+//   node serve.ts
+//
+// Serves game/ over HTTP on port 8901 (or $PORT): the page at /, its scripts,
+// its dictionary and its assets, each with the right MIME type. Nothing but
+// plain files under game/ is ever served, and no request can climb out of it.
+
 import { createServer } from 'node:http';
-import { extname, join, normalize, resolve, sep } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = resolve(fileURLToPath(new URL('./game', import.meta.url)));
-const argv = process.argv.slice(2);
-const portFlag = argv.indexOf('--port');
-const wanted = portFlag === -1 ? 8080 : Number(argv[portFlag + 1]);
-const port = Number.isInteger(wanted) && wanted > 0 && wanted < 65536 ? wanted : 8080;
+const gameRoot = resolve(dirname(fileURLToPath(import.meta.url)), 'game');
+const port = Number.parseInt(process.env.PORT ?? '8901', 10) || 8901;
 
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
-  '.woff2': 'font/woff2',
-  '.glb': 'model/gltf-binary',
-  '.gltf': 'model/gltf+json',
-  '.bin': 'application/octet-stream',
-  '.wasm': 'application/wasm',
-  '.wav': 'audio/wav',
-  '.mp3': 'audio/mpeg',
-  '.ogg': 'audio/ogg',
-  '.txt': 'text/plain; charset=utf-8',
-};
+/** The content type for each extension the game serves. */
+const CONTENT_TYPES = new Map([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.js', 'text/javascript; charset=utf-8'],
+  ['.mjs', 'text/javascript; charset=utf-8'],
+  ['.css', 'text/css; charset=utf-8'],
+  ['.json', 'application/json; charset=utf-8'],
+  ['.txt', 'text/plain; charset=utf-8'],
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.svg', 'image/svg+xml'],
+  ['.wasm', 'application/wasm'],
+]);
 
-createServer((request, response) => {
-  const url = new URL(request.url ?? '/', 'http://localhost');
-  let pathname;
+/** The file under game/ a request path names, or null when it escapes the game. */
+function fileFor(requestPath) {
+  const decoded = decodeURIComponent(requestPath.split(/[?#]/, 1)[0] ?? '/');
+  const rel = normalize(decoded.replace(/^\/+/, ''));
+  const joined = resolve(gameRoot, rel === '' ? '.' : rel);
+  if (joined !== gameRoot && !joined.startsWith(gameRoot + sep)) return null;
+  return joined;
+}
+
+const server = createServer(async (request, response) => {
   try {
-    pathname = decodeURIComponent(url.pathname);
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' });
+      response.end('Method not allowed.\n');
+      return;
+    }
+    let target = fileFor(new URL(request.url ?? '/', 'http://localhost').pathname);
+    if (target === null) {
+      response.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+      response.end('Forbidden.\n');
+      return;
+    }
+    let body;
+    try {
+      body = await readFile(target);
+    } catch (error) {
+      if (error.code === 'EISDIR') {
+        body = await readFile(join(target, 'index.html'));
+        target = join(target, 'index.html');
+      } else throw error;
+    }
+    response.writeHead(200, {
+      'content-type': CONTENT_TYPES.get(extname(target).toLowerCase()) ?? 'application/octet-stream',
+      'content-length': body.length,
+      'cache-control': 'no-cache',
+    });
+    response.end(request.method === 'HEAD' ? undefined : body);
   } catch {
-    response.writeHead(400).end('bad request');
-    return;
+    response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    response.end('Not found.\n');
   }
-  if (pathname.endsWith('/')) pathname += 'index.html';
-  const file = resolve(join(root, normalize(pathname)));
-  if (file !== root && !file.startsWith(root + sep)) {
-    response.writeHead(403).end('forbidden');
-    return;
-  }
-  let size;
-  try {
-    const stats = statSync(file);
-    if (!stats.isFile()) throw new Error('not a file');
-    size = stats.size;
-  } catch {
-    response.writeHead(404).end('not found');
-    return;
-  }
-  response.writeHead(200, {
-    'content-type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream',
-    'content-length': size,
-    'cache-control': 'no-store',
-  });
-  createReadStream(file).pipe(response);
-}).listen(port, '127.0.0.1', () => {
-  console.log(`game/ is on http://localhost:${port}`);
+});
+
+server.listen(port, () => {
+  console.log(`Word Vault serving game/ at http://localhost:${port}/`);
 });

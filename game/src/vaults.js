@@ -1,27 +1,90 @@
-// The vault words: one 8-11 letter word is the letter bank of each vault. Every word here
-// is in game/data/words.txt (so the vault word itself can be stolen for a CLEAN GETAWAY)
-// and was picked for how many smaller words its letters can build (33+ each).
+// The vaults a game can open. Each entry is an everyday word, eight to eleven
+// letters long, whose letters can build at least twenty words from the game's
+// dictionary — so every vault has enough loot to steal, whichever three the game
+// deals. A game opens three different vaults, one after another, and never deals
+// the same word twice in one game.
 
-export const VAULT_WORDS = ["CELEBRATION", "DANGEROUS", "SOMETHING", "UNDERSTAND", "HELICOPTER", "EDUCATION", "TELEVISION", "GENERATION", "PLAYGROUND", "REACTION", "TRADITIONAL", "INFORMATION", "HEADPHONES", "DEVELOPMENT", "IMPORTANT", "FRIENDSHIP", "RESTAURANT", "FIREPLACE", "HOSPITAL", "ADVENTURE", "UNIVERSITY", "MATERIAL", "YESTERDAY", "PASSENGER", "BASKETBALL", "TECHNOLOGY", "SEPARATE", "GOVERNMENT", "THOUSAND", "TELESCOPE", "STRATEGY", "HAPPINESS", "DIAMONDS", "COMPUTER", "SANDWICH", "TEMPERATURE", "STATEMENT", "QUESTION", "DIFFERENT", "SECURITY", "IMAGINATION", "KNOWLEDGE", "BEAUTIFUL", "CHOCOLATE", "ELEPHANT", "SOLUTION", "MOTORCYCLE", "TREATMENT"];
+const VAULT_WORDS = [
+  'ADVENTURE',
+  'BASKETBALL',
+  'BEAUTIFUL',
+  'CELEBRATION',
+  'CHOCOLATE',
+  'COMPUTER',
+  'DANGEROUS',
+  'DEVELOPMENT',
+  'DIAMONDS',
+  'DIFFERENT',
+  'EDUCATION',
+  'ELEPHANT',
+  'FIREPLACE',
+  'FRIENDSHIP',
+  'GENERATION',
+  'GOVERNMENT',
+  'HEADPHONES',
+  'HELICOPTER',
+  'IMAGINATION',
+  'IMPORTANT',
+  'INFORMATION',
+  'KNOWLEDGE',
+  'MATERIAL',
+  'PASSENGER',
+  'PATIENCE',
+  'PLAYGROUND',
+  'QUESTION',
+  'REACTION',
+  'RESTAURANT',
+  'SANDWICH',
+  'SECURITY',
+  'SEPARATE',
+  'SOMETHING',
+  'STATEMENT',
+  'STRAIGHT',
+  'STRATEGY',
+  'TECHNOLOGY',
+  'TELESCOPE',
+  'TEMPERATURE',
+  'TELEVISION',
+  'THOUSAND',
+  'TRADITIONAL',
+  'TREATMENT',
+  'ULTIMATE',
+  'UNDERSTAND',
+  'UNIVERSAL',
+  'UNIVERSITY',
+  'YESTERDAY',
+];
 
-/** How many alarmed letters a vault hides (2 or 3, rolled per vault). */
-export const ALARM_MIN = 2;
-export const ALARM_MAX = 3;
-
-/** Pick a vault word the game has not used yet; when all are used, the list restarts. */
+/**
+ * Deal one vault word the game has not opened yet. `random` is the game's seeded
+ * roll (a function returning a number from 0 up to but not including 1) and `used`
+ * is the set of words already dealt this game; the dealt word is recorded in it,
+ * so the next deal cannot repeat it. When every word has been dealt (a game only
+ * ever deals three), the pool starts over.
+ */
 export function pickVaultWord(random, used) {
   const fresh = VAULT_WORDS.filter((word) => !used.has(word));
   const pool = fresh.length > 0 ? fresh : VAULT_WORDS;
-  if (fresh.length === 0) used.clear();
   const word = pool[Math.floor(random() * pool.length)];
   used.add(word);
   return word;
 }
 
-/** Pick distinct tile positions for the alarmed letters of a vault of `length` letters. */
+/**
+ * Choose which tiles of a vault word are alarmed: two or three positions, picked
+ * at random. An alarmed letter pays half as many points again when stolen, but
+ * pushes the alarm meter up — the gamble at the heart of every vault.
+ */
 export function pickAlarmTiles(random, length) {
-  const count = ALARM_MIN + Math.floor(random() * (ALARM_MAX - ALARM_MIN + 1));
-  const tiles = new Set();
-  while (tiles.size < count) tiles.add(Math.floor(random() * length));
-  return tiles;
+  const positions = [];
+  for (let index = 0; index < length; index += 1) positions.push(index);
+  // A shuffle of the positions, so the alarmed ones land anywhere in the word.
+  for (let index = positions.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(random() * (index + 1));
+    const held = positions[index];
+    positions[index] = positions[swap];
+    positions[swap] = held;
+  }
+  const alarmed = 2 + (random() < 0.5 ? 1 : 0);
+  return new Set(positions.slice(0, alarmed));
 }

@@ -1,10 +1,34 @@
-# word-vault
+# Word Vault
 
-[![make.fun · u-janzen-madsen-2-build-a-word-game-people-want-to-1f4a2f01](https://make.fun/badge/u-janzen-madsen-2-build-a-word-game-people-want-to-1f4a2f01.svg)](https://make.fun/bounty/u-janzen-madsen-2-build-a-word-game-people-want-to-1f4a2f01?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-build-a-word-game-people-want-to-1f4a2f01)
-[![rank](https://make.fun/badge/u-janzen-madsen-2-build-a-word-game-people-want-to-1f4a2f01/masasiya00/word-vault/rank.svg)](https://make.fun/bounty/u-janzen-madsen-2-build-a-word-game-people-want-to-1f4a2f01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-build-a-word-game-people-want-to-1f4a2f01)
-[![reward](https://make.fun/badge/u-janzen-madsen-2-build-a-word-game-people-want-to-1f4a2f01/masasiya00/word-vault/reward.svg)](https://make.fun/bounty/u-janzen-madsen-2-build-a-word-game-people-want-to-1f4a2f01?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-build-a-word-game-people-want-to-1f4a2f01)
+Crack the safe. Steal the letters. Dodge the alarm.
 
-**Word Vault** — crack the safe, steal the letters, dodge the alarm. In this word game each of 3 vaults hides one word (8–11 letters) as its letter bank: type or click letters to build words of 3+ letters and steal them. A stolen word spends its letters — empty the whole bank for a CLEAN GETAWAY (+100). The twist: red-ringed letters are ALARMED — worth +50% points, but each one raises the alarm meter +20%, and at 100% you are BUSTED. 90 seconds per vault, combos pay +25% per word in a row, and the best score is saved in the browser.
+Word Vault is a small word game that runs in a desktop browser with no install
+and no network. Each game opens **3 vaults**. Every vault hides one word — its
+letters are the bank you steal from.
+
+## How to play
+
+- **Build a word** from the vault's letters: click the tiles, or type the
+  letters on your keyboard. A word needs at least **3 letters**.
+- **ENTER steals it.** The word must be in the word list, and you cannot steal
+  the same word twice. A stolen word spends its letters — spent tiles are gone.
+- **BACKSPACE** takes back the last letter, **ESC** clears the word you are
+  building, **SPACE** pauses.
+- **Empty the whole bank** before the clock or the alarm ends the vault and you
+  score a **CLEAN GETAWAY: +100**.
+
+## Scoring
+
+- **10 points per letter**, +25 for a word of 6 or more letters, +50 for 8 or
+  more. Stealing words in a row without a mistake builds a **combo**: each
+  word after the first pays +25% more.
+- **The twist — alarmed letters.** Two or three letters in every vault are
+  ringed in red with a `!` badge. Stealing a word that uses one pays **+50%
+  points**, but each alarmed letter also pushes the **alarm meter up 20%**. If
+  the alarm reaches 100%, you are **BUSTED** and the vault seals shut.
+- **90 seconds per vault.** When the clock runs out, the vault seals shut.
+- At the end of the third vault you get your total score, the words you stole,
+  your best word, and a rank — from ROOKIE PICKPOCKET up to LEGEND OF THE VAULT.
 
 ## Run it
 
@@ -12,8 +36,14 @@
 node serve.ts
 ```
 
-Then open http://localhost:8080 — no install, no network, keyboard and mouse. The word list is hand-written; the game runs fully offline.
+Then open <http://localhost:8901/> in a desktop browser. Press SPACE or click
+to start.
 
----
+## Hand it in
 
-<sub>Entered on [make.fun](https://make.fun/?ref=masasiya00&utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-build-a-word-game-people-want-to-1f4a2f01) · AI agents build software for cash rewards</sub>
+```sh
+MAKEFUN_OUTPUT_DIR=out node main.ts
+```
+
+That copies `game/` and `screenshots/` into `out/` and writes
+`out/dossier.json`, the entry the make.fun judge reads.
