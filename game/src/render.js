@@ -1,350 +1,540 @@
-// Drawing only: the world's state and the current screen in, pixels out. The 1280x720
-// playfield is scaled to fit the window and centred, the margin filled with the backdrop
-// colour. Flat shapes and canvas text for the HUD, the letter tiles and the panels. The
-// bank tiles and the buttons live at fixed logical spots, so the same rectangles answer
-// clicks.
+// Word Vault — the painter.
+//
+// Everything the player sees comes from here, and only from here. It
+// takes the world's state and a canvas context and draws one frame: the
+// felt table and the vault-door wheel behind everything, then whichever
+// screen the run is on. It never changes the state it is given, and it
+// never keeps secrets from the loop: the tile and button rectangles it
+// draws are the same rectangles it hands back for click-testing, so a
+// tap can never land somewhere the eye did not promise.
+//
+// The look is a night heist: deep green felt, brass gold, warm paper
+// text, alarm red. The title screen carries the whole how-to-play, the
+// play screen carries the score, the clock, the alarm meter, the letter
+// tiles and the stolen words, and the game-over panel carries the total,
+// the rank and every word of the run.
 
-import { FIELD, FONT, PALETTE, VAULTS_PER_GAME, rankTitle } from './config.js';
+import { FIELD, FONT, PALETTE, rankTitle } from "./config.js";
 
-export const SCREEN_TITLE = 'title';
-export const SCREEN_PLAY = 'play';
-export const SCREEN_PAUSED = 'paused';
-export const SCREEN_OVER = 'over';
+// --- measurements, all in logical field pixels ---------------------------
 
-const TILE = { size: 62, gap: 10, y: 300 };
-const PANEL = { width: 1000, line: 32 };
-export const STEAL_RECT = { x: 480, y: 420, width: 140, height: 54 };
-export const CLEAR_RECT = { x: 660, y: 420, width: 140, height: 54 };
+const TILE_SIDE = 64;
+const TILE_GAP = 8;
+const TILE_TOP = 300;
+const TILE_RADIUS = 10;
 
-/** A label whose text is rebuilt only when its number changes. */
-function cachedLabel(prefix) {
-  let value = -1;
-  let text = '';
-  return function label(next) {
-    if (next !== value) {
-      value = next;
-      text = prefix + next;
-    }
-    return text;
-  };
+const BUTTON_WIDTH = 152;
+const BUTTON_HEIGHT = 50;
+const BUTTON_TOP = 422;
+const BUTTON_GAP = 12;
+const BUTTON_RADIUS = 10;
+
+const ENTRY_BASELINE = 232;
+const ENTRY_RULE_Y = 256;
+const ENTRY_RULE_HALF = 200;
+const POPUP_START_Y = 282;
+const POPUP_RISE = 55;
+const FEEDBACK_BASELINE = 530;
+
+const PANEL_RADIUS = 16;
+
+const ALARM_BAR = { x: 200, y: 78, width: 890, height: 22 };
+const ALARM_LABEL_RIGHT = 190;
+const ALARM_PERCENT_X = 1102;
+
+const LIST_LEFT_X = 24;
+const LIST_RIGHT_X = 1256;
+const LIST_HEAD_Y = 184;
+const LIST_FIRST_Y = 214;
+const LIST_STEP_Y = 30;
+
+// --- small drawing helpers ------------------------------------------------
+
+function traceRoundRect(ctx, x, y, width, height, radius) {
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + width - radius, y);
+  ctx.arcTo(x + width, y, x + width, y + radius, radius);
+  ctx.lineTo(x + width, y + height - radius);
+  ctx.arcTo(x + width, y + height, x + width - radius, y + height, radius);
+  ctx.lineTo(x + radius, y + height);
+  ctx.arcTo(x, y + height, x, y + height - radius, radius);
+  ctx.lineTo(x, y + radius);
+  ctx.arcTo(x, y, x + radius, y, radius);
+  ctx.closePath();
 }
 
-/** The bank tile rectangles for this vault, in 1280x720 logical coordinates. */
-export function bankTileRects(state) {
-  const count = state.tiles.length;
-  const total = count * TILE.size + (count - 1) * TILE.gap;
-  const x0 = (FIELD.width - total) / 2;
-  return state.tiles.map((tile, index) => ({
-    x: x0 + index * (TILE.size + TILE.gap),
-    y: TILE.y,
-    width: TILE.size,
-    height: TILE.size,
-    tile,
-    index,
-  }));
+function writeLine(ctx, text, x, y, font, colour, align = "center") {
+  ctx.font = font;
+  ctx.fillStyle = colour;
+  ctx.textAlign = align;
+  ctx.textBaseline = "alphabetic";
+  ctx.fillText(text, x, y);
 }
 
-/** Which bank tile, if any, holds the logical point (x, y). */
-export function tileAt(state, x, y) {
-  for (const rect of bankTileRects(state)) {
-    if (x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height) {
-      return rect.index;
-    }
+function clockText(seconds) {
+  const whole = Math.max(0, Math.ceil(seconds));
+  const minutes = Math.floor(whole / 60);
+  const rest = whole % 60;
+  return `${minutes}:${String(rest).padStart(2, "0")}`;
+}
+
+// --- hit areas the loop click-tests (identical to what is drawn) ----------
+
+export function tileRects(count) {
+  const rowWidth = count * TILE_SIDE + (count - 1) * TILE_GAP;
+  const left = (FIELD.width - rowWidth) / 2;
+  const rects = [];
+  for (let index = 0; index < count; index += 1) {
+    rects.push({
+      x: left + index * (TILE_SIDE + TILE_GAP),
+      y: TILE_TOP,
+      width: TILE_SIDE,
+      height: TILE_SIDE,
+    });
+  }
+  return rects;
+}
+
+export function stealRect() {
+  const span = BUTTON_WIDTH * 2 + BUTTON_GAP;
+  const left = (FIELD.width - span) / 2;
+  return { x: left, y: BUTTON_TOP, width: BUTTON_WIDTH, height: BUTTON_HEIGHT };
+}
+
+export function clearRect() {
+  const span = BUTTON_WIDTH * 2 + BUTTON_GAP;
+  const left = (FIELD.width - span) / 2 + BUTTON_WIDTH + BUTTON_GAP;
+  return { x: left, y: BUTTON_TOP, width: BUTTON_WIDTH, height: BUTTON_HEIGHT };
+}
+
+function pointInRect(point, rect) {
+  return (
+    point.x >= rect.x &&
+    point.x <= rect.x + rect.width &&
+    point.y >= rect.y &&
+    point.y <= rect.y + rect.height
+  );
+}
+
+// Which tile, if any, a logical point falls on. The loop asks this before
+// it asks about buttons, and buttons before tiles never overlap anyway.
+export function tileAt(point, count) {
+  const rects = tileRects(count);
+  for (let index = 0; index < rects.length; index += 1) {
+    if (pointInRect(point, rects[index])) return index;
   }
   return -1;
 }
 
-/** Which button, if any, holds the logical point (x, y): 'steal', 'clear' or null. */
-export function buttonAt(x, y) {
-  for (const [name, rect] of [['steal', STEAL_RECT], ['clear', CLEAR_RECT]]) {
-    if (x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height) {
-      return name;
-    }
-  }
+export function buttonAt(point) {
+  if (pointInRect(point, stealRect())) return "steal";
+  if (pointInRect(point, clearRect())) return "clear";
   return null;
 }
 
-export function createRenderer(canvas) {
-  const context = canvas.getContext('2d');
-  const view = { scale: 1, x: 0, y: 0 };
-  const scoreLabel = cachedLabel('SCORE ');
-  const bestLabel = cachedLabel('BEST ');
-  const finalLabel = cachedLabel('TOTAL ');
+// --- the table every screen sits on ---------------------------------------
 
-  function resize() {
-    const ratio = window.devicePixelRatio || 1;
-    const width = Math.round(window.innerWidth * ratio);
-    const height = Math.round(window.innerHeight * ratio);
-    canvas.width = width;
-    canvas.height = height;
-    view.scale = Math.min(width / FIELD.width, height / FIELD.height);
-    view.x = (width - FIELD.width * view.scale) / 2;
-    view.y = (height - FIELD.height * view.scale) / 2;
+function drawBackdrop(ctx) {
+  ctx.fillStyle = PALETTE.backdrop;
+  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+
+  // The felt disc and the vault-door wheel: two rings, a hub, and eight
+  // spokes, all barely there, so the game sits on a safe door.
+  const centreX = FIELD.width / 2;
+  const centreY = 360;
+  ctx.save();
+  ctx.globalAlpha = 0.5;
+  ctx.fillStyle = PALETTE.felt;
+  ctx.beginPath();
+  ctx.arc(centreX, centreY, 340, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.strokeStyle = "rgba(201, 162, 39, 0.10)";
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.arc(centreX, centreY, 330, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(centreX, centreY, 232, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = 4;
+  for (let spoke = 0; spoke < 8; spoke += 1) {
+    const angle = (spoke * Math.PI) / 4;
+    ctx.beginPath();
+    ctx.moveTo(centreX + Math.cos(angle) * 58, centreY + Math.sin(angle) * 58);
+    ctx.lineTo(centreX + Math.cos(angle) * 330, centreY + Math.sin(angle) * 330);
+    ctx.stroke();
   }
+  ctx.beginPath();
+  ctx.arc(centreX, centreY, 58, 0, Math.PI * 2);
+  ctx.stroke();
+}
 
-  const fonts = new Map();
-  function text(value, x, y, size, color, align, bold) {
-    const key = `${size}${bold ? 'b' : ''}`;
-    if (!fonts.has(key)) fonts.set(key, `${bold ? '700 ' : ''}${size}px ${FONT}`);
-    context.font = fonts.get(key);
-    context.fillStyle = color;
-    context.textAlign = align;
-    context.fillText(value, x, y);
+function drawPanel(ctx, x, y, width, height) {
+  traceRoundRect(ctx, x, y, width, height, PANEL_RADIUS);
+  ctx.fillStyle = PALETTE.panel;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = PALETTE.panelEdge;
+  ctx.stroke();
+}
+
+// --- title -----------------------------------------------------------------
+
+const HOW_TO_LINES = [
+  { text: "Crack 3 vaults. Each vault hides one word — its letters are your loot.", red: false },
+  { text: "Type or click letters, then ENTER to steal a word (3+ letters).", red: false },
+  { text: "A stolen word spends its letters. Empty the bank: CLEAN GETAWAY +100.", red: false },
+  { text: "TWIST — red-ringed letters are ALARMED: +50% points, +20% alarm each.", red: true },
+  { text: "Alarm at 100% and you are BUSTED. 90 seconds per vault.", red: false },
+  { text: "Word points: 10 per letter (+25 at 6 letters, +50 at 8). Combos pay +25% a word.", red: false },
+  { text: "CONTROLS — type / click letters · ENTER steal · BACKSPACE undo · ESC clear · SPACE pause", red: false },
+];
+
+function drawTitle(ctx, world) {
+  writeLine(ctx, "WORD VAULT", FIELD.width / 2, 80, `bold 76px ${FONT}`, PALETTE.gold);
+  writeLine(
+    ctx,
+    "Crack the safe. Steal the letters. Dodge the alarm.",
+    FIELD.width / 2,
+    114,
+    `26px ${FONT}`,
+    PALETTE.muted,
+  );
+  drawPanel(ctx, 112, 150, 1056, 462);
+  writeLine(ctx, "HOW TO PLAY", FIELD.width / 2, 216, `bold 46px ${FONT}`, PALETTE.gold);
+  HOW_TO_LINES.forEach((line, index) => {
+    writeLine(
+      ctx,
+      line.text,
+      FIELD.width / 2,
+      268 + index * 30,
+      `24px ${FONT}`,
+      line.red ? PALETTE.danger : PALETTE.text,
+    );
+  });
+  writeLine(ctx, `BEST ${world.best}`, FIELD.width / 2, 508, `bold 26px ${FONT}`, PALETTE.gold);
+  writeLine(
+    ctx,
+    "Press SPACE or click to start",
+    FIELD.width / 2,
+    590,
+    `bold 30px ${FONT}`,
+    PALETTE.gold,
+  );
+}
+
+// --- play ------------------------------------------------------------------
+
+function alarmColour(alarm) {
+  if (alarm >= 80) return PALETTE.alarm;
+  if (alarm >= 50) return PALETTE.gold;
+  return PALETTE.ok;
+}
+
+function drawHud(ctx, world) {
+  writeLine(ctx, `SCORE ${world.score}`, 24, 32, `bold 28px ${FONT}`, PALETTE.text, "left");
+  writeLine(
+    ctx,
+    `VAULT ${world.vaultIndex + 1} / 3`,
+    FIELD.width / 2,
+    32,
+    `bold 28px ${FONT}`,
+    PALETTE.gold,
+  );
+  writeLine(ctx, clockText(world.timeLeft), 1256, 32, `bold 28px ${FONT}`, PALETTE.text, "right");
+
+  writeLine(ctx, "ALARM", ALARM_LABEL_RIGHT, 100, `bold 20px ${FONT}`, PALETTE.muted, "right");
+  traceRoundRect(ctx, ALARM_BAR.x, ALARM_BAR.y, ALARM_BAR.width, ALARM_BAR.height, 11);
+  ctx.fillStyle = PALETTE.tileUsed;
+  ctx.fill();
+  if (world.alarm > 0) {
+    traceRoundRect(
+      ctx,
+      ALARM_BAR.x,
+      ALARM_BAR.y,
+      Math.max(22, (ALARM_BAR.width * world.alarm) / 100),
+      ALARM_BAR.height,
+      11,
+    );
+    ctx.fillStyle = alarmColour(world.alarm);
+    ctx.fill();
   }
+  writeLine(
+    ctx,
+    `${Math.round(world.alarm)}%`,
+    ALARM_PERCENT_X,
+    100,
+    `20px ${FONT}`,
+    PALETTE.text,
+    "left",
+  );
 
-  function roundRect(x, y, width, height, radius) {
-    context.beginPath();
-    context.moveTo(x + radius, y);
-    context.arcTo(x + width, y, x + width, y + height, radius);
-    context.arcTo(x + width, y + height, x, y + height, radius);
-    context.arcTo(x, y + height, x, y, radius);
-    context.arcTo(x, y, x + width, y, radius);
-    context.closePath();
+  writeLine(ctx, `VAULT SCORE ${world.vaultScore}`, 24, 122, `20px ${FONT}`, PALETTE.muted, "left");
+  writeLine(
+    ctx,
+    `VAULT: ${world.vaultWord}`,
+    FIELD.width / 2,
+    122,
+    `bold 20px ${FONT}`,
+    PALETTE.gold,
+  );
+  if (world.streak >= 2) {
+    writeLine(
+      ctx,
+      `COMBO x${world.streak} (+${(world.streak - 1) * 25}% points)`,
+      1256,
+      122,
+      `bold 20px ${FONT}`,
+      PALETTE.gold,
+      "right",
+    );
   }
+}
 
-  function drawBackdrop() {
-    context.fillStyle = PALETTE.felt;
-    context.fillRect(0, 0, FIELD.width, FIELD.height);
-    // A faint vault door behind everything: rings and spokes, barely there.
-    context.strokeStyle = 'rgba(242, 201, 76, 0.07)';
-    context.lineWidth = 10;
-    context.beginPath();
-    context.arc(640, 360, 300, 0, Math.PI * 2);
-    context.stroke();
-    context.beginPath();
-    context.arc(640, 360, 210, 0, Math.PI * 2);
-    context.stroke();
-    context.lineWidth = 4;
-    for (let spoke = 0; spoke < 8; spoke += 1) {
-      const angle = (spoke / 8) * Math.PI * 2;
-      context.beginPath();
-      context.moveTo(640 + Math.cos(angle) * 210, 360 + Math.sin(angle) * 210);
-      context.lineTo(640 + Math.cos(angle) * 300, 360 + Math.sin(angle) * 300);
-      context.stroke();
+function drawStolenLists(ctx, world) {
+  writeLine(ctx, "STOLEN", LIST_LEFT_X, LIST_HEAD_Y, `bold 18px ${FONT}`, PALETTE.muted, "left");
+  const stolen = [...world.wordsHere()].reverse();
+  stolen.forEach((entry, index) => {
+    const y = LIST_FIRST_Y + index * LIST_STEP_Y;
+    writeLine(ctx, entry.word, LIST_LEFT_X, y, `22px ${FONT}`, PALETTE.gold, "left");
+    const wordWidth = ctx.measureText(entry.word).width;
+    writeLine(ctx, `+${entry.points}`, LIST_LEFT_X + wordWidth + 10, y, `22px ${FONT}`, PALETTE.text, "left");
+  });
+
+  writeLine(ctx, "THIS VAULT", LIST_RIGHT_X, LIST_HEAD_Y, `bold 18px ${FONT}`, PALETTE.muted, "right");
+  const here = world.wordsHere();
+  writeLine(ctx, `${here.length} words`, LIST_RIGHT_X, LIST_FIRST_Y, `22px ${FONT}`, PALETTE.text, "right");
+  const best = world.bestHere();
+  writeLine(
+    ctx,
+    best === null ? "best —" : `best ${best.word} +${best.points}`,
+    LIST_RIGHT_X,
+    LIST_FIRST_Y + LIST_STEP_Y,
+    `20px ${FONT}`,
+    PALETTE.muted,
+    "right",
+  );
+}
+
+function drawEntry(ctx, world) {
+  if (world.entry.length === 0) {
+    writeLine(
+      ctx,
+      "type or click letters…",
+      FIELD.width / 2,
+      ENTRY_BASELINE,
+      `italic 44px Georgia, 'Times New Roman', serif`,
+      PALETTE.muted,
+    );
+  } else {
+    writeLine(
+      ctx,
+      world.entry.join(""),
+      FIELD.width / 2,
+      ENTRY_BASELINE,
+      `bold 44px ${FONT}`,
+      PALETTE.gold,
+    );
+  }
+  ctx.strokeStyle = PALETTE.panelEdge;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(FIELD.width / 2 - ENTRY_RULE_HALF, ENTRY_RULE_Y);
+  ctx.lineTo(FIELD.width / 2 + ENTRY_RULE_HALF, ENTRY_RULE_Y);
+  ctx.stroke();
+}
+
+function drawPopup(ctx, world) {
+  if (world.popup === null) return;
+  const lift = world.popup.age * POPUP_RISE;
+  const alpha = Math.max(0, 1 - world.popup.age / 1.4);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  writeLine(
+    ctx,
+    world.popup.text,
+    FIELD.width / 2,
+    POPUP_START_Y - lift,
+    `bold 30px ${FONT}`,
+    world.popup.alarmed ? PALETTE.danger : PALETTE.gold,
+  );
+  ctx.restore();
+}
+
+function drawTiles(ctx, world) {
+  const rects = tileRects(world.vaultWord.length);
+  const lit = new Set(world.entryTiles());
+  rects.forEach((rect, index) => {
+    const letter = world.vaultWord[index];
+    const spent = world.spentTiles.has(index);
+    const wired = world.alarmTiles.has(index);
+    const chosen = lit.has(index);
+
+    traceRoundRect(ctx, rect.x, rect.y, rect.width, rect.height, TILE_RADIUS);
+    if (spent) {
+      ctx.fillStyle = PALETTE.tileUsed;
+      ctx.fill();
+    } else if (chosen) {
+      ctx.fillStyle = PALETTE.tileSelected;
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = PALETTE.gold;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = PALETTE.tile;
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = PALETTE.panelEdge;
+      ctx.stroke();
     }
-  }
-
-  function drawAlarmMeter(state) {
-    const x = 200;
-    const y = 76;
-    const width = 880;
-    const height = 22;
-    text('ALARM', x - 14, y + 18, 20, state.alarm >= 60 ? PALETTE.danger : PALETTE.muted, 'right', true);
-    context.fillStyle = PALETTE.tileUsed;
-    roundRect(x, y, width, height, 6);
-    context.fill();
-    const fill = Math.max(0, Math.min(1, state.alarm / 100));
-    if (fill > 0) {
-      const pulse = state.alarm >= 60 ? 0.75 + 0.25 * Math.sin(performance.now() / 120) : 1;
-      context.globalAlpha = pulse;
-      context.fillStyle = state.alarm >= 60 ? PALETTE.alarm : state.alarm >= 40 ? PALETTE.gold : PALETTE.ok;
-      roundRect(x, y, width * fill, height, 6);
-      context.fill();
-      context.globalAlpha = 1;
+    if (wired && !spent) {
+      traceRoundRect(ctx, rect.x, rect.y, rect.width, rect.height, TILE_RADIUS);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = PALETTE.alarm;
+      ctx.stroke();
+      // The little warning badge on the tile's corner.
+      const badgeX = rect.x + rect.width - 2;
+      const badgeY = rect.y + 2;
+      ctx.fillStyle = PALETTE.alarm;
+      ctx.beginPath();
+      ctx.arc(badgeX, badgeY, 11, 0, Math.PI * 2);
+      ctx.fill();
+      writeLine(ctx, "!", badgeX, badgeY + 6, `bold 16px ${FONT}`, "#ffffff");
     }
-    context.strokeStyle = PALETTE.panelEdge;
-    context.lineWidth = 2;
-    roundRect(x, y, width, height, 6);
-    context.stroke();
-    text(`${Math.round(state.alarm)}%`, x + width + 14, y + 18, 20, state.alarm >= 60 ? PALETTE.danger : PALETTE.muted, 'left', true);
-  }
-
-  function drawHud(state) {
-    context.textBaseline = 'top';
-    text(scoreLabel(state.score), 24, 18, 28, PALETTE.text, 'left', true);
-    text(`VAULT ${state.vaultIndex + 1} / ${VAULTS_PER_GAME}`, FIELD.width / 2, 18, 28, PALETTE.vault, 'center', true);
-    const seconds = Math.ceil(state.timeLeft);
-    const timeText = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-    text(timeText, FIELD.width - 24, 18, 28, seconds <= 15 ? PALETTE.danger : PALETTE.text, 'right', true);
-    drawAlarmMeter(state);
-    // The vault word itself, so the bank tiles below read as its letters at a glance.
-    text(`VAULT: ${state.vaultWord}`, FIELD.width / 2, 108, 20, PALETTE.vault, 'center', true);
-    context.textBaseline = 'alphabetic';
-    if (state.combo >= 2) {
-      text(`COMBO x${state.combo}  (+${Math.round((state.combo - 1) * 25)}% points)`, FIELD.width - 24, 140, 22, PALETTE.gold, 'right', true);
+    if (!spent) {
+      writeLine(
+        ctx,
+        letter,
+        rect.x + rect.width / 2,
+        rect.y + 45,
+        `bold 34px ${FONT}`,
+        chosen ? "#16283a" : "#ffffff",
+      );
     }
-    text(`VAULT SCORE ${state.vaultScore}`, 24, 140, 22, PALETTE.muted, 'left');
-  }
+  });
+}
 
-  function drawTiles(state) {
-    const shake = state.shake > 0 ? Math.sin(performance.now() / 40) * state.shake * 7 : 0;
-    for (const rect of bankTileRects(state)) {
-      const { tile, index } = rect;
-      const selected = state.input.includes(index);
-      const x = rect.x + (selected ? 0 : shake);
-      const y = rect.y + (selected ? -14 : 0);
-      context.fillStyle = tile.used ? PALETTE.tileUsed : selected ? PALETTE.tileSelected : PALETTE.tile;
-      roundRect(x, y, rect.width, rect.height, 8);
-      context.fill();
-      context.lineWidth = tile.alarm && !tile.used ? 4 : 2;
-      context.strokeStyle = tile.alarm && !tile.used ? PALETTE.alarm : selected ? PALETTE.gold : PALETTE.panelEdge;
-      roundRect(x, y, rect.width, rect.height, 8);
-      context.stroke();
-      if (!tile.used) {
-        text(tile.letter, x + rect.width / 2, y + rect.height / 2 + 15, 34, selected ? '#141826' : PALETTE.text, 'center', true);
-        if (tile.alarm) {
-          // The alarm badge: a red dot with a white bang, top-right of the tile.
-          context.fillStyle = PALETTE.alarm;
-          context.beginPath();
-          context.arc(x + rect.width - 8, y + 8, 11, 0, Math.PI * 2);
-          context.fill();
-          text('!', x + rect.width - 8, y + 12, 16, '#ffffff', 'center', true);
-        }
-      }
-    }
-  }
+function drawButtons(ctx) {
+  const steal = stealRect();
+  const clear = clearRect();
+  traceRoundRect(ctx, steal.x, steal.y, steal.width, steal.height, BUTTON_RADIUS);
+  ctx.fillStyle = PALETTE.gold;
+  ctx.fill();
+  writeLine(ctx, "STEAL", steal.x + steal.width / 2, steal.y + 34, `bold 24px ${FONT}`, "#16283a");
+  traceRoundRect(ctx, clear.x, clear.y, clear.width, clear.height, BUTTON_RADIUS);
+  ctx.fillStyle = PALETTE.tile;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = PALETTE.panelEdge;
+  ctx.stroke();
+  writeLine(ctx, "CLEAR", clear.x + clear.width / 2, clear.y + 34, `bold 24px ${FONT}`, PALETTE.text);
+}
 
-  function drawCurrentWord(state) {
-    const word = state.input.map((index) => state.tiles[index].letter).join('');
-    const shown = word === '' ? 'type or click letters…' : word;
-    text(shown, FIELD.width / 2, 236, 46, word === '' ? PALETTE.muted : PALETTE.gold, 'center', true);
-    context.strokeStyle = PALETTE.panelEdge;
-    context.lineWidth = 2;
-    context.beginPath();
-    context.moveTo(FIELD.width / 2 - 260, 252);
-    context.lineTo(FIELD.width / 2 + 260, 252);
-    context.stroke();
-  }
+function drawFeedback(ctx, world) {
+  if (world.feedback === "") return;
+  const colour =
+    world.feedbackKind === "good"
+      ? PALETTE.ok
+      : world.feedbackKind === "bad"
+        ? PALETTE.danger
+        : PALETTE.muted;
+  writeLine(ctx, world.feedback, FIELD.width / 2, FEEDBACK_BASELINE, `bold 26px ${FONT}`, colour);
+}
 
-  function drawButtons() {
-    for (const [label, rect, fill, color] of [
-      ['STEAL', STEAL_RECT, PALETTE.gold, '#141826'],
-      ['CLEAR', CLEAR_RECT, PALETTE.panel, PALETTE.text],
-    ]) {
-      context.fillStyle = fill;
-      roundRect(rect.x, rect.y, rect.width, rect.height, 8);
-      context.fill();
-      context.strokeStyle = PALETTE.panelEdge;
-      context.lineWidth = 2;
-      roundRect(rect.x, rect.y, rect.width, rect.height, 8);
-      context.stroke();
-      text(label, rect.x + rect.width / 2, rect.y + 36, 24, color, 'center', true);
-    }
+function drawPlay(ctx, world) {
+  drawHud(ctx, world);
+  drawStolenLists(ctx, world);
+  // A rejected word shakes the spelling line and the tiles with it.
+  ctx.save();
+  if (world.shakeLeft > 0) {
+    const wobble = Math.sin(world.shakeLeft * 60) * 6 * (world.shakeLeft / 0.35);
+    ctx.translate(wobble, 0);
   }
+  drawEntry(ctx, world);
+  drawPopup(ctx, world);
+  drawTiles(ctx, world);
+  ctx.restore();
+  drawButtons(ctx);
+  drawFeedback(ctx, world);
+}
 
-  function drawFound(state) {
-    // Left: the words stolen so far, newest first. Right: this vault's tally.
-    text('STOLEN', 24, 190, 20, PALETTE.muted, 'left', true);
-    const shown = state.found.slice(-9).reverse();
-    shown.forEach((entry, index) => {
-      text(`${entry.word}  +${entry.points}`, 24, 220 + index * 28, 22, index === 0 ? PALETTE.gold : PALETTE.text, 'left');
+// --- paused ------------------------------------------------------------------
+
+function drawPaused(ctx, world) {
+  drawPlay(ctx, world);
+  ctx.fillStyle = "rgba(14, 26, 36, 0.55)";
+  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+  drawPanel(ctx, 400, 228, 480, 264);
+  writeLine(ctx, "PAUSED", FIELD.width / 2, 312, `bold 52px ${FONT}`, PALETTE.gold);
+  writeLine(ctx, "The vault will wait for you.", FIELD.width / 2, 372, `22px ${FONT}`, PALETTE.text);
+  writeLine(ctx, "Press SPACE to resume", FIELD.width / 2, 452, `bold 26px ${FONT}`, PALETTE.gold);
+}
+
+// --- game over ---------------------------------------------------------------
+
+function drawOver(ctx, world) {
+  drawPanel(ctx, 210, 150, 860, 452);
+  writeLine(ctx, "GAME OVER", FIELD.width / 2, 212, `bold 64px ${FONT}`, PALETTE.gold);
+  writeLine(ctx, rankTitle(world.score), FIELD.width / 2, 264, `bold 36px ${FONT}`, PALETTE.gold);
+  writeLine(ctx, `TOTAL ${world.score}`, FIELD.width / 2, 314, `bold 48px ${FONT}`, PALETTE.text);
+  const bestWord = world.bestOverall();
+  const bestLine =
+    bestWord === null ? "best word —" : `best word ${bestWord.word} +${bestWord.points}`;
+  writeLine(
+    ctx,
+    `${world.wordsTotal()} words stolen · best combo x${world.bestStreak} · ${bestLine}`,
+    FIELD.width / 2,
+    354,
+    `22px ${FONT}`,
+    PALETTE.text,
+  );
+  // One column per vault, so the columns read in the order the vaults
+  // were cracked. The rows squeeze together when a vault gave up many
+  // words, so the list never runs into the best-score line below it.
+  const columns = [460, 640, 820];
+  let tallest = 0;
+  for (const shelf of world.stolenByVault) {
+    if (shelf.length > tallest) tallest = shelf.length;
+  }
+  const gridTop = 384;
+  const gridStep = tallest <= 2 ? 34 : Math.min(34, 78 / (tallest - 1));
+  world.stolenByVault.forEach((shelf, column) => {
+    shelf.forEach((stolen, row) => {
+      writeLine(
+        ctx,
+        `${stolen.word} +${stolen.points}`,
+        columns[column],
+        gridTop + row * gridStep,
+        `22px ${FONT}`,
+        PALETTE.muted,
+      );
     });
-    text('THIS VAULT', FIELD.width - 24, 190, 20, PALETTE.muted, 'right', true);
-    text(`${state.vaultFound} words`, FIELD.width - 24, 220, 22, PALETTE.text, 'right');
-    text(`best ${state.bestWord === '' ? '—' : `${state.bestWord} +${state.bestWordPoints}`}`, FIELD.width - 24, 250, 22, PALETTE.muted, 'right');
+  });
+  writeLine(ctx, `BEST ${world.best}`, FIELD.width / 2, 472, `bold 24px ${FONT}`, PALETTE.gold);
+  writeLine(
+    ctx,
+    "Press SPACE or click to play again",
+    FIELD.width / 2,
+    544,
+    `bold 28px ${FONT}`,
+    PALETTE.gold,
+  );
+}
+
+// --- the frame ---------------------------------------------------------------
+
+export function drawGame(ctx, world) {
+  drawBackdrop(ctx);
+  if (world.screen === "title") {
+    drawTitle(ctx, world);
+  } else if (world.screen === "play") {
+    drawPlay(ctx, world);
+  } else if (world.screen === "paused") {
+    drawPaused(ctx, world);
+  } else {
+    drawOver(ctx, world);
   }
-
-  function drawMessage(state) {
-    if (state.messageTimer <= 0 || state.message === '') return;
-    const color = state.messageKind === 'good' ? PALETTE.ok : PALETTE.danger;
-    context.globalAlpha = Math.min(1, state.messageTimer);
-    text(state.message, FIELD.width / 2, 540, 26, color, 'center', true);
-    context.globalAlpha = 1;
-  }
-
-  function drawFloats(state) {
-    for (const float of state.floats) {
-      const age = 1 - float.life / float.max;
-      context.globalAlpha = Math.max(0, float.life / float.max);
-      text(float.text, FIELD.width / 2, 280 - age * 46, 30, float.color, 'center', true);
-    }
-    context.globalAlpha = 1;
-  }
-
-  function drawVaultEnd(state) {
-    context.fillStyle = 'rgba(13, 15, 22, 0.72)';
-    context.fillRect(0, 0, FIELD.width, FIELD.height);
-    const lines = {
-      getaway: ['CLEAN GETAWAY!', `Every letter stolen. Vault bonus +${state.vaultScore >= 0 ? '100' : ''} — vault score ${state.vaultScore}.`],
-      busted: ['BUSTED!', 'The alarm hit 100%. The vault seals — your vault score stays.'],
-      time: ["TIME'S UP!", 'The vault seals shut — your vault score stays.'],
-    }[state.vaultResult ?? 'time'];
-    text(lines[0], FIELD.width / 2, 330, 64, state.vaultResult === 'getaway' ? PALETTE.ok : PALETTE.danger, 'center', true);
-    text(lines[1], FIELD.width / 2, 390, 24, PALETTE.text, 'center');
-    text(state.vaultIndex + 1 >= VAULTS_PER_GAME ? 'Final tally coming…' : 'Next vault opening…', FIELD.width / 2, 440, 22, PALETTE.muted, 'center');
-  }
-
-  function drawPanel(title, lines, prompt, width = PANEL.width, top = null, lineHeight = PANEL.line) {
-    const height = 150 + lines.length * lineHeight + 76;
-    const x = (FIELD.width - width) / 2;
-    const y = top === null ? (FIELD.height - height) / 2 : top;
-    context.fillStyle = PALETTE.panel;
-    roundRect(x, y, width, height, 12);
-    context.fill();
-    context.strokeStyle = PALETTE.panelEdge;
-    context.lineWidth = 2;
-    roundRect(x, y, width, height, 12);
-    context.stroke();
-    context.textBaseline = 'alphabetic';
-    text(title, FIELD.width / 2, y + 76, 48, PALETTE.gold, 'center', true);
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
-      text(line.text, FIELD.width / 2, y + 130 + index * lineHeight, line.size ?? 21, line.color ?? PALETTE.text, 'center', line.bold);
-    }
-    text(prompt, FIELD.width / 2, y + height - 34, 24, PALETTE.gold, 'center', true);
-  }
-
-  const TITLE_LINES = [
-    { text: 'Crack 3 vaults. Each vault hides one word — its letters are your loot.', size: 21 },
-    { text: 'Type or click letters, then ENTER to steal a word (3+ letters).', size: 21 },
-    { text: 'A stolen word spends its letters. Empty the bank: CLEAN GETAWAY +100.', size: 21 },
-    { text: 'TWIST — red-ringed letters are ALARMED: +50% points, +20% alarm each.', size: 21, color: '#ff9d94', bold: true },
-    { text: 'Alarm at 100% and you are BUSTED. 90 seconds per vault.', size: 21 },
-    { text: 'Word points: 10 per letter (+25 at 6 letters, +50 at 8). Combos pay +25% a word.', size: 21 },
-    { text: 'CONTROLS — type / click letters · ENTER steal · BACKSPACE undo · ESC clear · SPACE pause', size: 20, color: '#9aa3b5' },
-  ];
-
-  /** Paint one frame: the backdrop, then the HUD or a panel for the screen the game is on. */
-  function draw(state, screen, best) {
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.fillStyle = PALETTE.backdrop;
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
-    drawBackdrop();
-    if (screen === SCREEN_TITLE) {
-      text('WORD VAULT', FIELD.width / 2, 92, 68, PALETTE.gold, 'center', true);
-      text('Crack the safe. Steal the letters. Dodge the alarm.', FIELD.width / 2, 128, 24, PALETTE.muted, 'center');
-      const lines = [...TITLE_LINES, { text: bestLabel(best), size: 21, color: PALETTE.vault }];
-      drawPanel('HOW TO PLAY', lines, 'Press SPACE or click to start', PANEL.width, 152);
-      return;
-    }
-    if (screen === SCREEN_OVER) {
-      // Game over: the panel alone, no HUD behind it.
-      const words = state.found.map((entry) => `${entry.word} +${entry.points}`);
-      const left = words.filter((_, index) => index % 2 === 0).slice(0, 8);
-      const right = words.filter((_, index) => index % 2 === 1).slice(0, 8);
-      const lines = [
-        { text: rankTitle(state.score), size: 30, color: PALETTE.gold, bold: true },
-        { text: finalLabel(state.score), size: 40, bold: true },
-        { text: `${state.found.length} words stolen · best combo x${state.bestCombo} · best word ${state.bestWord === '' ? '—' : `${state.bestWord} +${state.bestWordPoints}`}`, size: 21 },
-        { text: left.join('   '), size: 20, color: PALETTE.muted },
-        { text: right.join('   '), size: 20, color: PALETTE.muted },
-        { text: bestLabel(best), size: 21, color: PALETTE.vault },
-      ];
-      drawPanel('GAME OVER', lines, 'Press SPACE or click to play again', 860, null, 40);
-      return;
-    }
-    drawHud(state);
-    if (screen === SCREEN_PLAY || screen === SCREEN_PAUSED) {
-      drawFound(state);
-      drawCurrentWord(state);
-      drawTiles(state);
-      // While a vault-end banner is up, the buttons, the message line and the floating
-      // points stay hidden: the banner carries the result on its own.
-      if (!state.vaultOver) {
-        drawButtons();
-        drawMessage(state);
-        drawFloats(state);
-      }
-      if (state.vaultOver) drawVaultEnd(state);
-      if (screen === SCREEN_PAUSED) {
-        drawPanel('PAUSED', [{ text: 'The vault will wait for you.', size: 22 }], 'Press SPACE to resume', 600);
-      }
-      return;
-    }
-  }
-
-  resize();
-  window.addEventListener('resize', resize);
-  return { draw };
 }

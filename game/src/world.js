@@ -1,437 +1,435 @@
-// The game's rules and state, with no drawing and no browser in it: the vaults and their
-// letter banks, the word the player is building, the dictionary check, the alarm meter,
-// the clock, the combo and the score. step() advances one fixed step and returns what
-// happened as bit flags, so the caller can react without the world knowing about screens
-// or sound.
+// Word Vault — the heist itself.
+//
+// This file owns every rule of the game and nothing else: it never touches
+// the canvas, the keyboard, or the network. It keeps the run state (which
+// screen the player is on, which vault is open, what has been stolen, how
+// loud the alarm is) and answers the questions the loop and the painter
+// ask it: what happens when a letter is typed, when a word is handed in,
+// when the clock runs out.
+//
+// A run is three vaults. Each vault hides one word; its letters are the
+// loot. The player builds words from the letters that are still on the
+// table. A handed-in word spends its letters, pays points, and may trip
+// the alarm. The vault ends when the clock dies, when the alarm maxes
+// out, or when the whole letter bank is empty. The run ends after the
+// third vault, and the best total is remembered in local storage.
 
 import {
   ALARM_PER_LETTER,
-  ALARM_POINTS_MULT,
+  BEST_KEY,
   BONUS_HUGE,
   BONUS_HUGE_AT,
   BONUS_LONG,
   BONUS_LONG_AT,
   COMBO_STEP,
+  ALARM_POINTS_MULT,
   GETAWAY_BONUS,
   MIN_WORD,
   POINTS_PER_LETTER,
   VAULTS_PER_GAME,
   VAULT_TIME,
-} from './config.js';
-import { pickAlarmTiles, pickVaultWord } from './vaults.js';
+} from "./config.js";
+import { pickAlarmTiles, pickVaultWord } from "./vaults.js";
 
-export const EVENT_WORD = 1;
-export const EVENT_INVALID = 2;
-export const EVENT_VAULT_END = 4;
-export const EVENT_OVER = 8;
+// How long a rejected word makes the entry tremble, in seconds.
+const SHAKE_SECONDS = 0.35;
 
-export const VAULT_END_GETAWAY = 'getaway';
-export const VAULT_END_BUSTED = 'busted';
-export const VAULT_END_TIME = 'time';
+// How long a points popup hangs in the air before it fades away.
+const POPUP_SECONDS = 1.4;
 
-/** Letter counts of a word, as a Map from letter to how many times it appears. */
-function countLetters(word) {
+// The four ways a vault can close. Time and alarm close it empty-handed;
+// an empty bank closes it with the getaway bonus.
+const END_TIME = "time";
+const END_ALARM = "busted";
+const END_EMPTY = "getaway";
+
+// Count how many of each letter a word holds, so the bank can be checked
+// letter by letter instead of by eye.
+function tallyLetters(word) {
   const counts = new Map();
-  for (const letter of word) counts.set(letter, (counts.get(letter) ?? 0) + 1);
+  for (const letter of word) {
+    counts.set(letter, (counts.get(letter) ?? 0) + 1);
+  }
   return counts;
 }
 
-/** A word as 26 letter counts, for fast "can the bank build this?" checks. */
-function signature(word) {
-  const sig = new Uint8Array(26);
-  for (const letter of word) sig[letter.charCodeAt(0) - 65] += 1;
-  return sig;
-}
-
-function fitsSignature(sig, counts) {
-  for (let index = 0; index < 26; index += 1) {
-    if (sig[index] > counts[index]) return false;
+// Read the best total the browser remembers, or zero when nothing was
+// ever saved or the storage is out of reach.
+function readBest() {
+  try {
+    const saved = window.localStorage.getItem(BEST_KEY);
+    const parsed = saved === null ? 0 : Number.parseInt(saved, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
   }
-  return true;
 }
 
-export function createWorld(random) {
-  let dictionarySet = new Set();
-  // The dictionary as (word, signature) pairs, sorted longest-first, so the autopilot
-  // finds the richest word first and one scan can list every word a bank can build.
-  let dictionaryEntries = [];
+// Put a new best total away for the next visit. A failure here is never
+// worth breaking the game over.
+function writeBest(score) {
+  try {
+    window.localStorage.setItem(BEST_KEY, String(score));
+  } catch {
+    // The run still counts; only the souvenir is lost.
+  }
+}
 
-  const usedVaultWords = new Set();
-  const state = {
+export function createWorld(dictionary, random) {
+  // The words the house has already dealt this run, so no vault repeats.
+  let dealtVaults = new Set();
+
+  // Everything the painter and the loop read lives on this one object.
+  const world = {
+    screen: "title",
     vaultIndex: 0,
-    vaultWord: '',
-    tiles: [],
-    input: [],
-    found: [],
-    vaultFound: 0,
+    vaultWord: "",
+    alarmTiles: new Set(),
+    spentTiles: new Set(),
+    entry: [],
+    timeLeft: VAULT_TIME,
+    alarm: 0,
     score: 0,
     vaultScore: 0,
-    combo: 0,
-    bestCombo: 0,
-    alarm: 0,
-    timeLeft: VAULT_TIME,
-    vaultOver: false,
-    vaultResult: null,
-    gameOver: false,
-    message: '',
-    messageKind: '',
-    messageTimer: 0,
-    floats: [],
-    shake: 0,
-    bestWord: '',
-    bestWordPoints: 0,
+    streak: 0,
+    bestStreak: 0,
+    stolenByVault: [[], [], []],
+    feedback: "",
+    feedbackKind: "info",
+    shakeLeft: 0,
+    popup: null,
+    best: readBest(),
   };
 
-  function setDictionary(words) {
-    dictionarySet = new Set(words);
-    dictionaryEntries = words
-      .map((word) => ({ word: word.toUpperCase(), sig: signature(word.toUpperCase()) }))
-      .sort((a, b) => b.word.length - a.word.length || (a.word < b.word ? -1 : 1));
+  // Deal one vault from the word pool and wire its alarm tiles. The set
+  // passed in is the run's own record of dealt words; a fresh set means
+  // the deal does not count against the run that follows.
+  function openVault(dealt) {
+    const word = pickVaultWord(random, dealt);
+    dealt.add(word);
+    world.vaultWord = word;
+    world.alarmTiles = pickAlarmTiles(random, word.length);
+    world.spentTiles = new Set();
+    world.entry = [];
+    world.timeLeft = VAULT_TIME;
+    world.alarm = 0;
   }
 
-  /** Letter counts of the unspent bank, split into plain and alarmed tiles. */
+  // The house dresses one vault the moment the world exists, so the table
+  // is never bare. Starting a run deals a fresh set of vaults on top of
+  // it; the opening deal is simply the vault nobody plays.
+  openVault(new Set());
+
+  // Letters still on the table, counted, for typing and tapping to test
+  // against. A letter whose tiles are all spent or all spoken for by the
+  // entry is gone.
   function bankCounts() {
-    const all = new Uint8Array(26);
-    const alarmed = new Uint8Array(26);
-    for (const tile of state.tiles) {
-      if (tile.used) continue;
-      const at = tile.letter.charCodeAt(0) - 65;
-      all[at] += 1;
-      if (tile.alarm) alarmed[at] += 1;
+    const counts = tallyLetters(world.vaultWord);
+    for (const index of world.spentTiles) {
+      const letter = world.vaultWord[index];
+      counts.set(letter, counts.get(letter) - 1);
     }
-    return { all, alarmed };
+    return counts;
   }
 
-  /** Alarmed tiles a word would spend, if plain tiles of each letter are spent first. */
-  function alarmSpent(sig, bank) {
-    let spent = 0;
-    for (let index = 0; index < 26; index += 1) {
-      const plain = bank.all[index] - bank.alarmed[index];
-      spent += Math.max(0, sig[index] - plain);
+  // How many copies of one letter the player may still add to the entry:
+  // the copies left on the table minus the copies already in the entry.
+  function copiesOpen(letter) {
+    const onTable = bankCounts().get(letter) ?? 0;
+    let inEntry = 0;
+    for (const typed of world.entry) {
+      if (typed === letter) inEntry += 1;
     }
-    return spent;
+    return onTable - inEntry;
   }
 
-  /** How many dictionary words the counts can still build (up to `cap`, for speed). */
-  function formableCount(counts, cap) {
-    let total = 0;
-    for (const entry of dictionaryEntries) {
-      if (entry.word.length < MIN_WORD) continue;
-      if (fitsSignature(entry.sig, counts)) {
-        total += 1;
-        if (total >= cap) return total;
-      }
-    }
-    return total;
+  // Say something to the player under the tiles. Kind picks the colour:
+  // good news green, bad news red, plain news muted.
+  function announce(message, kind) {
+    world.feedback = message;
+    world.feedbackKind = kind;
   }
 
-  /** The word the player is building right now, from the selected tiles. */
-  function currentWord() {
-    return state.input.map((index) => state.tiles[index].letter).join('');
-  }
-
-  function showMessage(text, kind) {
-    state.message = text;
-    state.messageKind = kind;
-    state.messageTimer = 2.2;
-  }
-
-  function addFloat(text, color) {
-    state.floats.push({ text, life: 1.4, max: 1.4, color });
-    if (state.floats.length > 6) state.floats.shift();
-  }
-
-  function openVault() {
-    const word = pickVaultWord(random, usedVaultWords);
-    const alarmTiles = pickAlarmTiles(random, word.length);
-    state.vaultWord = word;
-    state.tiles = [...word].map((letter, index) => ({
-      letter,
-      alarm: alarmTiles.has(index),
-      used: false,
-    }));
-    state.input = [];
-    state.vaultFound = 0;
-    state.vaultScore = 0;
-    state.alarm = 0;
-    state.timeLeft = VAULT_TIME;
-    state.vaultOver = false;
-    state.vaultResult = null;
-    state.floats = [];
-    state.message = '';
-    state.messageTimer = 0;
-    state.shake = 0;
-  }
-
-  function reset() {
-    usedVaultWords.clear();
-    state.vaultIndex = 0;
-    state.found = [];
-    state.score = 0;
-    state.combo = 0;
-    state.bestCombo = 0;
-    state.gameOver = false;
-    state.bestWord = '';
-    state.bestWordPoints = 0;
-    openVault();
-  }
-
-  /** Move to the next vault; returns true when the game is over instead. */
-  function advanceVault() {
-    if (state.vaultIndex + 1 >= VAULTS_PER_GAME) {
-      state.gameOver = true;
-      return true;
-    }
-    state.vaultIndex += 1;
-    openVault();
-    return false;
-  }
-
-  /** End the open vault at once (the clock ran out, or the autopilot is out of words). */
-  function endVault(result) {
-    if (state.vaultOver) return;
-    state.vaultOver = true;
-    state.vaultResult = result;
-    state.input = [];
-    if (result === VAULT_END_BUSTED) showMessage('BUSTED! The alarm caught you.', 'bad');
-    else if (result === VAULT_END_TIME) showMessage("TIME'S UP — the vault seals shut.", 'bad');
-  }
-
-  function reject(text) {
-    state.combo = 0;
-    state.shake = 1;
-    showMessage(text, 'bad');
-    return EVENT_INVALID;
-  }
-
-  /**
-   * Steal the word the player built. A word counts when it is at least 3 letters, in the
-   * dictionary, and not stolen before; the tiles it is built from are already the bank's
-   * unspent letters, so it always fits the vault. Returns EVENT_WORD, EVENT_INVALID, or
-   * EVENT_WORD | EVENT_VAULT_END when the vault closes on this word.
-   */
-  function submitWord() {
-    if (state.vaultOver || state.gameOver) return 0;
-    const word = currentWord();
-    if (word.length < MIN_WORD) return reject('Too short — steal at least 3 letters.');
-    if (!dictionarySet.has(word.toLowerCase())) return reject('Not in the word list.');
-    if (state.found.some((entry) => entry.word === word)) return reject('Already stolen.');
-
-    let alarmLetters = 0;
-    for (const index of state.input) {
-      state.tiles[index].used = true;
-      if (state.tiles[index].alarm) alarmLetters += 1;
-    }
-    state.input = [];
-
-    let base = POINTS_PER_LETTER * word.length;
-    if (word.length >= BONUS_HUGE_AT) base += BONUS_HUGE;
-    else if (word.length >= BONUS_LONG_AT) base += BONUS_LONG;
-    if (alarmLetters > 0) base = Math.round(base * ALARM_POINTS_MULT);
-    state.combo += 1;
-    state.bestCombo = Math.max(state.bestCombo, state.combo);
-    const points = Math.round(base * (1 + COMBO_STEP * (state.combo - 1)));
-    state.score += points;
-    state.vaultScore += points;
-    state.found.push({ word, points, vault: state.vaultIndex + 1 });
-    state.vaultFound += 1;
-    if (points > state.bestWordPoints) {
-      state.bestWordPoints = points;
-      state.bestWord = word;
-    }
-    state.alarm = Math.min(100, state.alarm + ALARM_PER_LETTER * alarmLetters);
-    addFloat(`+${points}`, alarmLetters > 0 ? '#ff8a7a' : '#f2c94c');
-    showMessage(
-      alarmLetters > 0
-        ? `${word} — STOLEN! +${points} (alarm letter!)`
-        : `${word} — STOLEN! +${points}`,
-      'good',
-    );
-
-    let events = EVENT_WORD;
-    if (state.tiles.every((tile) => tile.used)) {
-      state.score += GETAWAY_BONUS;
-      state.vaultScore += GETAWAY_BONUS;
-      addFloat(`CLEAN GETAWAY +${GETAWAY_BONUS}`, '#58c98a');
-      showMessage(`CLEAN GETAWAY! Every letter stolen. +${GETAWAY_BONUS}`, 'good');
-      state.vaultOver = true;
-      state.vaultResult = VAULT_END_GETAWAY;
-      events |= EVENT_VAULT_END;
-    } else if (state.alarm >= 100) {
-      endVault(VAULT_END_BUSTED);
-      events |= EVENT_VAULT_END;
-    }
-    return events;
-  }
-
-  /** Type one letter: take the first unspent, unselected tile holding it. */
-  function typeLetter(letter) {
-    if (state.vaultOver || state.gameOver) return 0;
-    const wanted = letter.toUpperCase();
-    for (let index = 0; index < state.tiles.length; index += 1) {
-      const tile = state.tiles[index];
-      if (!tile.used && !state.input.includes(index) && tile.letter === wanted) {
-        state.input.push(index);
-        return 0;
-      }
-    }
-    state.shake = 1;
-    showMessage('Letters not in the vault.', 'bad');
-    return EVENT_INVALID;
-  }
-
-  /** Click a bank tile: select it, or take it back out of the word being built. */
-  function toggleTile(index) {
-    if (state.vaultOver || state.gameOver) return;
-    const tile = state.tiles[index];
-    if (!tile || tile.used) return;
-    const at = state.input.indexOf(index);
-    if (at === -1) state.input.push(index);
-    else state.input.splice(at, 1);
-  }
-
-  function backspace() {
-    state.input.pop();
-  }
-
-  function clearInput() {
-    state.input = [];
-  }
-
-  /** Pick tiles for a word (plain tiles first, alarmed ones after) and return their indexes. */
-  function pickTilesFor(word) {
-    const need = countLetters(word);
+  // The tiles the entry is pointing at, matched greedily from the
+  // right: the last free tile for each typed letter, in typed order.
+  // When a letter sits on the table twice, the entry takes the later
+  // copy first, so a wired tile survives a word that could have been
+  // spelled without it. The painter lights exactly these up, and a
+  // handed-in word spends exactly these.
+  function entryTiles() {
+    const claimed = new Set(world.spentTiles);
     const picked = [];
-    for (const [letter, total] of need) {
-      let left = total;
-      for (let index = 0; index < state.tiles.length && left > 0; index += 1) {
-        const tile = state.tiles[index];
-        if (!tile.used && !picked.includes(index) && tile.letter === letter && !tile.alarm) {
+    for (const letter of world.entry) {
+      for (let index = world.vaultWord.length - 1; index >= 0; index -= 1) {
+        if (!claimed.has(index) && world.vaultWord[index] === letter) {
+          claimed.add(index);
           picked.push(index);
-          left -= 1;
-        }
-      }
-      for (let index = 0; index < state.tiles.length && left > 0; index += 1) {
-        const tile = state.tiles[index];
-        if (!tile.used && !picked.includes(index) && tile.letter === letter && tile.alarm) {
-          picked.push(index);
-          left -= 1;
+          break;
         }
       }
     }
     return picked;
   }
 
-  /**
-   * The best dictionary word the unspent letters can still build, for the autopilot: the
-   * longest one whose alarmed letters number `wantAlarm` (or at most `maxAlarm` when
-   * `wantAlarm` is null), skipping words already stolen. `wantAlarm` counts alarmed tiles
-   * a greedy pick of the word's letters would spend, preferring plain tiles first.
-   */
-  function findWord({ wantAlarm = null, maxAlarm = 99, minLength = MIN_WORD, exclude = null } = {}) {
-    const bank = bankCounts();
-    const stolen = new Set(state.found.map((entry) => entry.word));
-    for (const entry of dictionaryEntries) {
-      if (entry.word.length < minLength || stolen.has(entry.word)) continue;
-      if (exclude !== null && exclude.has(entry.word)) continue;
-      if (!fitsSignature(entry.sig, bank.all)) continue;
-      const alarmUsed = alarmSpent(entry.sig, bank);
-      if (wantAlarm !== null && alarmUsed !== wantAlarm) continue;
-      if (alarmUsed > maxAlarm) continue;
-      return entry.word;
-    }
-    return null;
+  // The letters the alarm is wired to: the letters sitting on wired
+  // tiles. A word trips the alarm when it spends any of these letters,
+  // whichever copy of the letter it took.
+
+  // Words stolen from the vault currently open, newest last.
+  function wordsHere() {
+    return world.stolenByVault[world.vaultIndex];
   }
 
-  /**
-   * The autopilot's careful pick: among the longest words the bank can build, the one that
-   * leaves the most dictionary words buildable from what remains — a long word that strands
-   * dead letters scores less than a shorter one that keeps the vault open. Ties keep the
-   * longest word (the list is length-ordered). A word that empties the bank wins outright:
-   * it is the CLEAN GETAWAY.
-   */
-  function findWordBest({ maxAlarm = 99, minLength = MIN_WORD, exclude = null } = {}) {
-    const bank = bankCounts();
-    const stolen = new Set(state.found.map((entry) => entry.word));
-    const candidates = [];
-    for (const entry of dictionaryEntries) {
-      if (candidates.length >= 30) break;
-      if (entry.word.length < minLength || stolen.has(entry.word)) continue;
-      if (exclude !== null && exclude.has(entry.word)) continue;
-      if (!fitsSignature(entry.sig, bank.all)) continue;
-      if (alarmSpent(entry.sig, bank) > maxAlarm) continue;
-      candidates.push(entry);
-    }
+  // The best-paying word of the open vault, or null when it is still
+  // untouched.
+  function bestHere() {
     let best = null;
-    let bestOptions = -1;
-    for (const entry of candidates) {
-      const rest = new Uint8Array(bank.all);
-      let empties = true;
-      for (let index = 0; index < 26; index += 1) {
-        rest[index] -= entry.sig[index];
-        if (rest[index] > 0) empties = false;
+    for (const stolen of wordsHere()) {
+      if (best === null || stolen.points > best.points) best = stolen;
+    }
+    return best;
+  }
+
+  // Every word stolen in the whole run, vault by vault.
+  function wordsTotal() {
+    let count = 0;
+    for (const shelf of world.stolenByVault) count += shelf.length;
+    return count;
+  }
+
+  // The single best-paying word of the run, or null when nothing was
+  // stolen yet.
+  function bestOverall() {
+    let best = null;
+    for (const shelf of world.stolenByVault) {
+      for (const stolen of shelf) {
+        if (best === null || stolen.points > best.points) best = stolen;
       }
-      if (empties) return entry.word;
-      const options = formableCount(rest, 40);
-      if (options > bestOptions) {
-        bestOptions = options;
-        best = entry;
-      }
     }
-    return best === null ? null : best.word;
+    return best;
   }
 
-  /** Pick a word's tiles (plain tiles first) and leave them selected, without stealing it. */
-  function stageWord(word, count = word.length) {
-    const picked = pickTilesFor(word);
-    if (picked.length !== word.length) return false;
-    state.input = picked.slice(0, count);
-    return true;
-  }
-
-  /** Play a word the autopilot found: select its tiles (plain tiles first) and steal it. */
-  function playWord(word) {
-    const picked = pickTilesFor(word);
-    if (picked.length !== word.length) return 0;
-    state.input = picked;
-    return submitWord();
-  }
-
-  /** One fixed step: the clock, the floating points and the shake decay. */
-  function step(dt) {
-    if (state.messageTimer > 0) state.messageTimer = Math.max(0, state.messageTimer - dt);
-    if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 3);
-    for (let index = state.floats.length - 1; index >= 0; index -= 1) {
-      state.floats[index].life -= dt;
-      if (state.floats[index].life <= 0) state.floats.splice(index, 1);
+  // Close the open vault and either open the next one or end the run.
+  // A busted vault pays no getaway bonus even when its bank is empty;
+  // the alarm got there first.
+  function closeVault(ending) {
+    if (ending === END_EMPTY) {
+      world.score += GETAWAY_BONUS;
+      world.vaultScore += GETAWAY_BONUS;
+      announce(`CLEAN GETAWAY! +${GETAWAY_BONUS}`, "good");
+    } else if (ending === END_ALARM) {
+      announce("BUSTED! The alarm hit 100%.", "bad");
+    } else {
+      announce("Time's up — the vault locks.", "bad");
     }
-    if (state.vaultOver || state.gameOver) return 0;
-    state.timeLeft -= dt;
-    if (state.timeLeft <= 0) {
-      state.timeLeft = 0;
-      endVault(VAULT_END_TIME);
-      return EVENT_VAULT_END;
+    if (world.vaultIndex + 1 < VAULTS_PER_GAME) {
+      world.vaultIndex += 1;
+      world.vaultScore = 0;
+      openVault(dealtVaults);
+      return;
     }
-    return 0;
+    world.screen = "over";
+    if (world.score > world.best) {
+      world.best = world.score;
+      writeBest(world.best);
+    }
   }
 
-  reset();
-  return {
-    state,
-    setDictionary,
-    reset,
-    advanceVault,
-    endVault,
-    submitWord,
-    typeLetter,
-    toggleTile,
-    backspace,
-    clearInput,
-    currentWord,
-    findWord,
-    findWordBest,
-    playWord,
-    stageWord,
-    step,
+  // The value of one stolen word before the alarm multiplier: ten per
+  // letter, with a little extra for long words and a lot for very long
+  // ones.
+  function baseValue(word) {
+    let value = word.length * POINTS_PER_LETTER;
+    if (word.length >= BONUS_HUGE_AT) value += BONUS_HUGE;
+    else if (word.length >= BONUS_LONG_AT) value += BONUS_LONG;
+    return value;
+  }
+
+  // The run's own verbs, hung on the state object itself so the loop,
+  // the painter and the autopilot all read the same live numbers.
+  world.beginRun = function beginRun() {
+    dealtVaults = new Set();
+    world.vaultIndex = 0;
+    world.score = 0;
+    world.vaultScore = 0;
+    world.streak = 0;
+    world.bestStreak = 0;
+    world.stolenByVault = [[], [], []];
+    world.popup = null;
+    world.shakeLeft = 0;
+    world.feedback = "";
+    world.feedbackKind = "info";
+    openVault(dealtVaults);
+    world.screen = "play";
   };
+
+  // The one-button answer to every screen: start from the title, play
+  // again from the game-over panel, pause a live vault, resume a paused
+  // one.
+  world.confirm = function confirm() {
+    if (world.screen === "title" || world.screen === "over") {
+      world.beginRun();
+    } else if (world.screen === "paused") {
+      world.screen = "play";
+    } else if (world.screen === "play") {
+      world.screen = "paused";
+    }
+  };
+
+  // Add one typed letter to the entry, when a copy of it is still free.
+  // A letter with no free copy is refused out loud, and the entry is
+  // left exactly as it was.
+  world.typeLetter = function typeLetter(raw) {
+    if (world.screen !== "play") return false;
+    const letter = String(raw).toUpperCase();
+    if (copiesOpen(letter) <= 0) {
+      announce("Letters not in the vault.", "bad");
+      return false;
+    }
+    world.entry.push(letter);
+    return true;
+  };
+
+  // Tap a tile to spell with it. A spent tile is dead wood; a live one
+  // behaves exactly like typing its letter.
+  world.tapTile = function tapTile(index) {
+    if (world.screen !== "play") return false;
+    if (world.spentTiles.has(index)) return false;
+    return world.typeLetter(world.vaultWord[index]);
+  };
+
+  // Drop the last letter of the entry.
+  world.eraseLetter = function eraseLetter() {
+    if (world.screen !== "play") return;
+    world.entry.pop();
+  };
+
+  // Throw the whole entry away.
+  world.clearEntry = function clearEntry() {
+    if (world.screen !== "play") return;
+    world.entry = [];
+  };
+
+  // Hand the entry in. A short word, a word the dictionary never heard
+  // of, a word already stolen, or a word the bank cannot spell are all
+  // refused — and the entry stays on the table so the player can fix
+  // it. A good word spends its letters, pays, and may trip the alarm.
+  world.submitEntry = function submitEntry() {
+    if (world.screen !== "play") return { ok: false, reason: "idle" };
+    const word = world.entry.join("");
+    if (word.length < MIN_WORD) {
+      world.streak = 0;
+      world.shakeLeft = SHAKE_SECONDS;
+      announce("Too short — steal at least 3 letters.", "bad");
+      return { ok: false, reason: "short" };
+    }
+    if (!dictionary.has(word)) {
+      world.streak = 0;
+      world.shakeLeft = SHAKE_SECONDS;
+      announce("Not in the word list.", "bad");
+      return { ok: false, reason: "unknown" };
+    }
+    for (const shelf of world.stolenByVault) {
+      if (shelf.some((stolen) => stolen.word === word)) {
+        world.streak = 0;
+        world.shakeLeft = SHAKE_SECONDS;
+        announce("Already stolen.", "bad");
+        return { ok: false, reason: "repeat" };
+      }
+    }
+    const wanted = tallyLetters(word);
+    const onTable = bankCounts();
+    for (const [letter, count] of wanted) {
+      if ((onTable.get(letter) ?? 0) < count) {
+        world.streak = 0;
+        world.shakeLeft = SHAKE_SECONDS;
+        announce("Letters not in the vault.", "bad");
+        return { ok: false, reason: "unspellable" };
+      }
+    }
+
+    // Spend the letters, last free tile for each, in typed order.
+    const spent = entryTiles();
+    const wiredLetters = new Set();
+    for (const index of world.alarmTiles) wiredLetters.add(world.vaultWord[index]);
+    const tripped = [...word].some((letter) => wiredLetters.has(letter));
+    for (const index of spent) {
+      world.spentTiles.add(index);
+    }
+
+    // The payout: the word's base value, lifted by the streak and by
+    // the alarm when the word touched a wired letter.
+    let points = baseValue(word);
+    points *= 1 + COMBO_STEP * world.streak;
+    if (tripped) points *= ALARM_POINTS_MULT;
+    points = Math.floor(points);
+
+    world.streak += 1;
+    if (world.streak > world.bestStreak) world.bestStreak = world.streak;
+    world.score += points;
+    world.vaultScore += points;
+    wordsHere().push({ word, points, alarmed: tripped });
+    world.popup = { text: `+${points}`, alarmed: tripped, age: 0 };
+    announce(
+      tripped
+        ? `${word} — STOLEN! +${points} (alarm letter!)`
+        : `${word} — STOLEN! +${points}`,
+      "good",
+    );
+    world.entry = [];
+
+    // One wired letter in the word lifts the meter one notch. A full
+    // meter busts the vault on the spot, getaway or not.
+    if (tripped) {
+      world.alarm = Math.min(100, world.alarm + ALARM_PER_LETTER);
+      if (world.alarm >= 100) {
+        closeVault(END_ALARM);
+        return { ok: true, word, points, alarmed: true, busted: true };
+      }
+    }
+    // An empty bank is the clean getaway.
+    if (world.spentTiles.size >= world.vaultWord.length) {
+      closeVault(END_EMPTY);
+      return { ok: true, word, points, alarmed: tripped, getaway: true };
+    }
+    return { ok: true, word, points, alarmed: tripped };
+  };
+
+  // Let the clock and the little animations run. Only a live vault
+  // ages; everything else stands still.
+  world.update = function update(dt) {
+    if (world.popup !== null) {
+      world.popup.age += dt;
+      if (world.popup.age >= POPUP_SECONDS) world.popup = null;
+    }
+    if (world.shakeLeft > 0) {
+      world.shakeLeft = Math.max(0, world.shakeLeft - dt);
+    }
+    if (world.screen !== "play") return;
+    world.timeLeft -= dt;
+    if (world.timeLeft <= 0) {
+      world.timeLeft = 0;
+      closeVault(END_TIME);
+    }
+  };
+
+  // The painter's view of the run: which tiles the entry lights up,
+  // what this vault has yielded, and the run's headline numbers.
+  world.entryTiles = entryTiles;
+  world.wordsHere = wordsHere;
+  world.bestHere = bestHere;
+  world.wordsTotal = wordsTotal;
+  world.bestOverall = bestOverall;
+
+  // Staging hooks for the screenshot autopilot. The clock can be wound
+  // to any second, and a vault can be closed as if its time ran out —
+  // the scoring and the screens stay exactly the ones a player sees.
+  world.debugSetClock = function debugSetClock(seconds) {
+    world.timeLeft = seconds;
+  };
+  world.debugEndVault = function debugEndVault() {
+    if (world.screen === "play") closeVault(END_TIME);
+  };
+
+  return world;
 }

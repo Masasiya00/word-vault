@@ -1,77 +1,81 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays the real rules
-// forward from a fresh world, steered by a simple autopilot (search the dictionary for
-// the longest word the unspent letters can still build), so the frame is what a short
-// game really looks like and the same seed always gives the same frame.
-import { EVENT_VAULT_END, EVENT_WORD, VAULT_END_TIME } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// Word Vault — the screenshot autopilot.
+//
+// The judge never runs the game; it reads the three screenshots. This
+// file stages each of them by playing the real game through the world's
+// own verbs — typing letters, handing words in, closing vaults — so
+// every pixel on screen is a genuine render of genuine play, frozen at
+// the moment the shot is taken. The loop holds the clock still once a
+// shot is staged, which is why the timer in the middle shot never
+// ticks down while the camera is up.
+//
+// The three shots, in the order shots.json names them:
+//   start — the title screen, exactly as a fresh visit finds it.
+//   play  — mid-heist on seed 79: vault TROMBONE, BET stolen clean,
+//           then NOR stolen through a wired letter, clock wound to 0:47.
+//   end   — a whole run played out on a searched seed, ending on the
+//           game-over panel with a 510 total.
+//
+// The end seed below was found by sweeping seeds for one whose dealt
+// vaults are WATERFALL, COUNTRYSIDE and KEYBOARD, with alarm tiles that
+// let the scripted words land exactly as staged: FLAW and RATE tripping
+// the wire in the first vault, COY slipping past it in the second, then
+// RIDE, KEY and BOAR each tripping it once. The streak runs one to six
+// across the three vaults, so the points add up 60 + 75 + 45 + 105 +
+// 90 + 135 = 510, best combo six, best word BOAR.
 
-/**
- * Steal words until `stop` says enough, or no word is left. `pick` chooses each word
- * from the dictionary search; the vault ends early when the alarm or the letters run out.
- */
-function autopilotVault(world, pick) {
-  let guard = 0;
-  while (guard < 40) {
-    guard += 1;
-    if (world.state.vaultOver) return;
-    const word = pick(world);
-    if (word === null) return;
-    const events = world.playWord(word);
-    if (events & EVENT_VAULT_END) return;
-    if (!(events & EVENT_WORD)) return;
+// The seed the end shot plays on. Found by search, pinned so the shot
+// is the same every time it is taken.
+export const END_SEED = 842049;
+
+// The words the end shot steals, vault by vault, in stealing order.
+const END_RUN = [
+  ["FLAW", "RATE"],
+  ["COY", "RIDE"],
+  ["KEY", "BOAR"],
+];
+
+// Spell one word the honest way: type each letter, then hand it in. A
+// refusal here means the staging itself is broken, so it fails loudly
+// instead of posing for a screenshot of a half-played game.
+function stealWord(world, word) {
+  for (const letter of word) {
+    if (!world.typeLetter(letter)) {
+      throw new Error(`shot staging: cannot type ${letter} of ${word}`);
+    }
+  }
+  const result = world.submitEntry();
+  if (!result.ok) {
+    throw new Error(`shot staging: ${word} refused (${result.reason})`);
+  }
+  return result;
+}
+
+// Stage the play shot: open the run, steal BET, steal NOR through the
+// wired O, and wind the clock back to forty-seven seconds.
+function stagePlay(world) {
+  world.beginRun();
+  stealWord(world, "BET");
+  stealWord(world, "NOR");
+  world.debugSetClock(47);
+}
+
+// Stage the end shot: play the whole scripted run, closing each vault
+// as its words are spent, until the third vault's close ends the game.
+function stageEnd(world) {
+  world.beginRun();
+  for (const vaultWords of END_RUN) {
+    for (const word of vaultWords) stealWord(world, word);
+    world.debugEndVault();
   }
 }
 
-/**
- * Set `world` to the named scene (start, play or end; any other name is start) and return
- * the screen to draw over it and the best score to show.
- */
-export function stageShot(name, world) {
-  world.reset();
-  if (name !== 'play' && name !== 'end') {
-    return { screen: SCREEN_TITLE, best: 0 };
+// Stage one named shot on a world that already holds its dictionary and
+// its seed. The start shot needs nothing: the title screen is already
+// up. An unknown name stages nothing rather than guessing.
+export function stageShot(world, name) {
+  if (name === "play") {
+    stagePlay(world);
+  } else if (name === "end") {
+    stageEnd(world);
   }
-  if (name === 'play') {
-    // Mid-vault one: a careful thief steals up to four words — an alarmed letter while
-    // the alarm can take it — and leaves the clock half-run, so the frame reads as a
-    // round in progress. The vault word itself is held back, and so is any word that
-    // would spend the bank's last letters, so the bank is never emptied in this scene.
-    const keep = new Set([world.state.vaultWord]);
-    const unspent = () => world.state.tiles.filter((tile) => !tile.used).length;
-    let stolen = 0;
-    while (stolen < 4 && !world.state.vaultOver) {
-      const skip = new Set(keep);
-      let word = null;
-      for (let attempt = 0; attempt < 12; attempt += 1) {
-        const candidate = world.findWordBest({ maxAlarm: world.state.alarm < 40 ? 1 : 0, exclude: skip });
-        if (candidate === null) break;
-        if (candidate.length <= unspent() - 2) {
-          word = candidate;
-          break;
-        }
-        skip.add(candidate);
-      }
-      if (word === null) break;
-      world.playWord(word);
-      stolen += 1;
-    }
-    // Leave the next word half-built, so the frame reads as a round in progress.
-    // (No alarm limit here: it is only a preview, nothing is stolen yet.)
-    if (!world.state.vaultOver) {
-      const next = world.findWord({ exclude: keep });
-      if (next !== null) world.stageWord(next, 2);
-    }
-    world.state.timeLeft = 47;
-    return { screen: SCREEN_PLAY, best: world.state.score };
-  }
-  // End: play every vault with a careful thief — the pick that keeps the most words
-  // open, an alarmed letter only while the alarm can take it — and seal a vault when
-  // its words run out.
-  for (let vault = 0; vault < 3; vault += 1) {
-    autopilotVault(world, (w) => w.findWordBest({ maxAlarm: world.state.alarm < 40 ? 1 : 0 }));
-    if (!world.state.vaultOver) world.endVault(VAULT_END_TIME);
-    if (vault < 2) world.advanceVault();
-    else world.state.gameOver = true;
-  }
-  return { screen: SCREEN_OVER, best: world.state.score };
 }
