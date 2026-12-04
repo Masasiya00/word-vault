@@ -1,49 +1,58 @@
-# Word Vault
+# Word Vault — crack the safe, steal the letters
 
-Crack the safe. Steal the letters. Dodge the alarm.
+A word game about burglary. Each game hides three safes. Every safe is one
+long word, and its letters are the bank you steal from: type or tap letters
+to build words of three letters or more, and every good word spends the
+letters it used. Empty a safe before the clock runs out and the getaway
+bonus is yours.
 
-Word Vault is a small word game that runs in a desktop browser with no install
-and no network. Each game opens **3 vaults**. Every vault hides one word — its
-letters are the bank you steal from.
+## The twist: alarm letters
 
-## How to play
-
-- **Build a word** from the vault's letters: click the tiles, or type the
-  letters on your keyboard. A word needs at least **3 letters**.
-- **ENTER steals it.** The word must be in the word list, and you cannot steal
-  the same word twice. A stolen word spends its letters — spent tiles are gone.
-- **BACKSPACE** takes back the last letter, **ESC** clears the word you are
-  building, **SPACE** pauses.
-- **Empty the whole bank** before the clock or the alarm ends the vault and you
-  score a **CLEAN GETAWAY: +100**.
+Two or three letters in every safe are wired. They glow red and carry a
+little alarm mark. Spending one pays half as many points again — and pushes
+the alarm meter up a fifth of the way. Fill the meter and the vault slams
+shut: busted, no getaway bonus, on to the next safe.
 
 ## Scoring
 
-- **10 points per letter**, +25 for a word of 6 or more letters, +50 for 8 or
-  more. Stealing words in a row without a mistake builds a **combo**: each
-  word after the first pays +25% more.
-- **The twist — alarmed letters.** Two or three letters in every vault are
-  ringed in red with a `!` badge. Stealing a word that uses one pays **+50%
-  points**, but each alarmed letter also pushes the **alarm meter up 20%**. If
-  the alarm reaches 100%, you are **BUSTED** and the vault seals shut.
-- **90 seconds per vault.** When the clock runs out, the vault seals shut.
-- At the end of the third vault you get your total score, the words you stole,
-  your best word, and a rank — from ROOKIE PICKPOCKET up to LEGEND OF THE VAULT.
+- Each letter in a good word is worth 10 points.
+- Words of six letters or more add 25; eight or more add 50.
+- Good words in a row build a combo: every step in the streak adds a
+  quarter to the multiplier.
+- Clearing a whole letter bank pays a 100-point getaway bonus.
+- The best run is kept in the browser and shown on the title screen.
 
-## Run it
+## How to play
 
-```sh
-node serve.ts
-```
+- Click letter tiles, or just type on the keyboard.
+- Enter steals the word you built; Backspace takes a letter back; Escape
+  clears it.
+- A word only counts when it is in the dictionary, can be spelled from the
+  letters still in the safe, and has not been stolen before.
+- Wrong words shake the board and tell you why: not in the word list,
+  letters not in the vault, or already stolen.
+- Space pauses; the title screen explains the rules before every run.
 
-Then open <http://localhost:8901/> in a desktop browser. Press SPACE or click
-to start.
+## Running it
 
-## Hand it in
+Start the local server with `node serve.ts`, then open
+`http://localhost:8080/`. A seeded link such as `?seed=7` replays the same
+safes and alarm letters, and `?shot=start`, `?shot=play` or `?shot=end`
+stages one of the three screenshots.
 
-```sh
-MAKEFUN_OUTPUT_DIR=out node main.ts
-```
+Build the submission bundle with `MAKEFUN_OUTPUT_DIR=out node main.ts`,
+which copies `game/` and `screenshots/` into `out/` and writes the
+`dossier.json` the judges check.
 
-That copies `game/` and `screenshots/` into `out/` and writes
-`out/dossier.json`, the entry the make.fun judge reads.
+## Files
+
+- `game/index.html` — the page and the canvas.
+- `game/src/main.js` — the loop, the screens and the shot staging hook.
+- `game/src/world.js` — the rules: vaults, scoring, alarm and timer.
+- `game/src/render.js` — everything drawn on the canvas.
+- `game/src/input.js` — keyboard and tile taps, reported as queues.
+- `game/src/config.js` — every number, colour and rank title.
+- `game/src/random.js` — the seeded generator behind every deal.
+- `game/src/vaults.js` — the forty-eight safe words and the alarm rig.
+- `game/src/shots.js` — the autopilot that stages the three screenshots.
+- `game/data/words.txt` — the ten-thousand-word dictionary.

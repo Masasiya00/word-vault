@@ -1,90 +1,92 @@
-// The vaults a game can open. Each entry is an everyday word, eight to eleven
-// letters long, whose letters can build at least twenty words from the game's
-// dictionary — so every vault has enough loot to steal, whichever three the game
-// deals. A game opens three different vaults, one after another, and never deals
-// the same word twice in one game.
+// Word Vault — the safes themselves.
+// Every vault word is the letter bank for one round: eight to eleven
+// letters, all everyday English, each long enough to hide several smaller
+// words inside it. Nothing here is a guess the player can type; these are
+// the safes to crack, not the loot.
 
-const VAULT_WORDS = [
-  'ADVENTURE',
-  'BASKETBALL',
-  'BEAUTIFUL',
-  'CELEBRATION',
-  'CHOCOLATE',
-  'COMPUTER',
-  'DANGEROUS',
-  'DEVELOPMENT',
-  'DIAMONDS',
-  'DIFFERENT',
-  'EDUCATION',
-  'ELEPHANT',
-  'FIREPLACE',
-  'FRIENDSHIP',
-  'GENERATION',
-  'GOVERNMENT',
-  'HEADPHONES',
-  'HELICOPTER',
-  'IMAGINATION',
-  'IMPORTANT',
-  'INFORMATION',
-  'KNOWLEDGE',
-  'MATERIAL',
-  'PASSENGER',
-  'PATIENCE',
-  'PLAYGROUND',
-  'QUESTION',
-  'REACTION',
-  'RESTAURANT',
-  'SANDWICH',
-  'SECURITY',
-  'SEPARATE',
-  'SOMETHING',
-  'STATEMENT',
-  'STRAIGHT',
-  'STRATEGY',
-  'TECHNOLOGY',
-  'TELESCOPE',
-  'TEMPERATURE',
-  'TELEVISION',
-  'THOUSAND',
-  'TRADITIONAL',
-  'TREATMENT',
-  'ULTIMATE',
-  'UNDERSTAND',
-  'UNIVERSAL',
-  'UNIVERSITY',
-  'YESTERDAY',
+// 8 letters
+export const VAULT_WORDS = [
+  "BACKDOOR",
+  "COMPUTER",
+  "ELEPHANT",
+  "FIREWORK",
+  "GOLDFISH",
+  "HOSPITAL",
+  "KEYBOARD",
+  "MIDNIGHT",
+  "MOUNTAIN",
+  "PASSWORD",
+  "SANDWICH",
+  "TROMBONE",
+  // 9 letters
+  "ADVENTURE",
+  "BUTTERFLY",
+  "CHOCOLATE",
+  "DISCOVERY",
+  "GENTLEMAN",
+  "HAMBURGER",
+  "LIGHTHOUSE",
+  "NEWSPAPER",
+  "PINEAPPLE",
+  "TELEPHONE",
+  "SOMETHING",
+  "WATERFALL",
+  // 10 letters
+  "BASKETBALL",
+  "BLACKBERRY",
+  "BLACKSMITH",
+  "CHEESECAKE",
+  "DRAGONFLY",
+  "FRIENDSHIP",
+  "GIRLFRIEND",
+  "MOTORCYCLE",
+  "PLAYGROUND",
+  "TABLESPOON",
+  "WATERMELON",
+  "WONDERLAND",
+  // 11 letters
+  "CELEBRATION",
+  "CHALLENGING",
+  "COMFORTABLE",
+  "COUNTRYSIDE",
+  "DANGEROUSLY",
+  "GRANDMOTHER",
+  "HAIRDRESSER",
+  "MARKETPLACE",
+  "RESPONSIBLE",
+  "BITTERSWEET",
+  "FINGERPRINT",
+  "HANDWRITING",
 ];
 
-/**
- * Deal one vault word the game has not opened yet. `random` is the game's seeded
- * roll (a function returning a number from 0 up to but not including 1) and `used`
- * is the set of words already dealt this game; the dealt word is recorded in it,
- * so the next deal cannot repeat it. When every word has been dealt (a game only
- * ever deals three), the pool starts over.
- */
+// Deal the next safe: a word this run has not cracked yet. When every word
+// has been used the deck reshuffles itself and deals from the full list.
 export function pickVaultWord(random, used) {
-  const fresh = VAULT_WORDS.filter((word) => !used.has(word));
+  const fresh = VAULT_WORDS.filter((word) => !hasWord(used, word));
   const pool = fresh.length > 0 ? fresh : VAULT_WORDS;
-  const word = pool[Math.floor(random() * pool.length)];
-  used.add(word);
-  return word;
+  return pool[Math.floor(random() * pool.length)];
 }
 
-/**
- * Choose which tiles of a vault word are alarmed: two or three positions, picked
- * at random. An alarmed letter pays half as many points again when stolen, but
- * pushes the alarm meter up — the gamble at the heart of every vault.
- */
+function hasWord(used, word) {
+  if (!used) return false;
+  if (typeof used.has === "function") return used.has(word);
+  return used.includes(word);
+}
+
+// Rig the alarm: two or three positions in the word, all different, so the
+// player can see exactly which tiles are wired before touching them.
 export function pickAlarmTiles(random, length) {
   const positions = [];
-  for (let index = 0; index < length; index += 1) positions.push(index);
-  // A shuffle of the positions, so the alarmed ones land anywhere in the word.
-  for (let index = positions.length - 1; index > 0; index -= 1) {
-    const swap = Math.floor(random() * (index + 1));
-    const held = positions[index];
-    positions[index] = positions[swap];
+  for (let i = 0; i < length; i++) positions.push(i);
+  const wired = 2 + (random() < 0.5 ? 1 : 0);
+  const chosen = [];
+  for (let n = 0; n < wired; n++) {
+    const swap = n + Math.floor(random() * (positions.length - n));
+    const held = positions[n];
+    positions[n] = positions[swap];
     positions[swap] = held;
+    chosen.push(positions[n]);
   }
-  const alarmed = 2 + (random() < 0.5 ? 1 : 0);
-  return new Set(positions.slice(0, alarmed));
+  chosen.sort((a, b) => a - b);
+  return new Set(chosen);
 }

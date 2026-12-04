@@ -1,73 +1,82 @@
-// Keyboard and pointer input. One-shot presses (start or restart, pause, steal, erase)
-// are queued as bit flags and taken once by the loop, so a press that lands between two
-// frames is never lost and never counted twice; typed letters and clicks queue in order
-// the same way.
+// Word Vault — ears and fingertips.
+// Listens to the keyboard and the canvas, and hands the game loop three
+// drained queues every frame: a bitmask of actions, the letters typed, and
+// tile taps in logical field coordinates. It never decides what a key means
+// for the game; it only reports that it happened.
+//
+// Actions travel as bits, so several keys pressed between two frames arrive
+// together: confirm is 1, submit is 4, erase is 8 and clear is 16. The
+// loop tests them with a bitwise AND, which is why the mask — not a list
+// of words — is the contract here.
 
-import { FIELD } from './config.js';
+import { FIELD } from "./config.js";
 
+// One bit per action, as the game loop expects them.
 export const ACTION_CONFIRM = 1;
 export const ACTION_SUBMIT = 4;
 export const ACTION_BACKSPACE = 8;
 export const ACTION_CLEAR = 16;
 
-const CONFIRM_KEYS = new Set(['Space']);
-const SUBMIT_KEYS = new Set(['Enter', 'NumpadEnter']);
-const ERASE_KEYS = new Set(['Backspace']);
-const CLEAR_KEYS = new Set(['Escape']);
-
-// NOTE: there is deliberately no letter key for pause. Every A-Z key types a letter,
-// so Space pauses (and resumes) instead; P is just the letter P.
+// Which physical keys raise each action.
+const SUBMIT_KEYS = ["Enter"];
+const CONFIRM_KEYS = [" "];
+const ERASE_KEYS = ["Backspace", "Delete"];
+const CLEAR_KEYS = ["Escape"];
 
 export function createInput(target) {
-  let queuedActions = 0;
-  const queuedLetters = [];
+  let queuedBits = 0;
   const queuedClicks = [];
+  const queuedLetters = [];
 
-  window.addEventListener('keydown', (event) => {
-    if (event.code === 'Enter' && event.shiftKey) return;
-    if (SUBMIT_KEYS.has(event.code)) {
-      if (!event.repeat) queuedActions |= ACTION_SUBMIT;
-    } else if (ERASE_KEYS.has(event.code)) {
-      if (!event.repeat) queuedActions |= ACTION_BACKSPACE;
-    } else if (CLEAR_KEYS.has(event.code)) {
-      if (!event.repeat) queuedActions |= ACTION_CLEAR;
-    } else if (CONFIRM_KEYS.has(event.code)) {
-      if (!event.repeat) queuedActions |= ACTION_CONFIRM;
-    } else if (event.code.startsWith('Key') && event.code.length === 4) {
-      if (!event.repeat) queuedLetters.push(event.code.slice(3));
-    } else {
-      return;
+  function onKeyDown(event) {
+    if (event.repeat) return;
+    const key = event.key;
+    if (SUBMIT_KEYS.includes(key)) {
+      queuedBits |= ACTION_SUBMIT;
+      event.preventDefault();
+    } else if (CONFIRM_KEYS.includes(key)) {
+      queuedBits |= ACTION_CONFIRM;
+      event.preventDefault();
+    } else if (ERASE_KEYS.includes(key)) {
+      queuedBits |= ACTION_BACKSPACE;
+      event.preventDefault();
+    } else if (CLEAR_KEYS.includes(key)) {
+      queuedBits |= ACTION_CLEAR;
+      event.preventDefault();
+    } else if (key.length === 1 && /[a-z]/i.test(key)) {
+      queuedLetters.push(key.toUpperCase());
     }
-    event.preventDefault();
-  });
+  }
 
-  // A key released while the tab is hidden never sends keyup: nothing here is held, so
-  // there is nothing to let go of on blur.
-  //
-  // A click only queues a position: the loop decides what it means (start the game on
-  // the title screen, a tile or a button during play), so a tile click never pauses.
-  target.addEventListener('pointerdown', (event) => {
+  function onPointerDown(event) {
     const rect = target.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
     queuedClicks.push({
-      x: ((event.clientX - rect.left) / rect.width) * FIELD.width,
-      y: ((event.clientY - rect.top) / rect.height) * FIELD.height,
+      x: ((event.clientX - rect.left) * FIELD.width) / rect.width,
+      y: ((event.clientY - rect.top) * FIELD.height) / rect.height,
     });
-  });
+  }
+
+  window.addEventListener("keydown", onKeyDown);
+  target.addEventListener("pointerdown", onPointerDown);
+
+  function drain(queue) {
+    const taken = queue.slice();
+    queue.length = 0;
+    return taken;
+  }
 
   return {
-    /** The one-shot presses since the last call, as ACTION_* flags. */
     takeActions() {
-      const taken = queuedActions;
-      queuedActions = 0;
-      return taken;
+      const bits = queuedBits;
+      queuedBits = 0;
+      return bits;
     },
-    /** Typed letters since the last call, in order. */
-    takeLetters() {
-      return queuedLetters.splice(0, queuedLetters.length);
-    },
-    /** Canvas clicks since the last call, in 1280x720 logical coordinates. */
     takeClicks() {
-      return queuedClicks.splice(0, queuedClicks.length);
+      return drain(queuedClicks);
+    },
+    takeLetters() {
+      return drain(queuedLetters);
     },
   };
 }
