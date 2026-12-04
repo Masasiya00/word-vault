@@ -1,10 +1,11 @@
-// Word Vault — the safes themselves.
-// Every vault word is the letter bank for one round: eight to eleven
-// letters, all everyday English, each long enough to hide several smaller
-// words inside it. Nothing here is a guess the player can type; these are
-// the safes to crack, not the loot.
+// Word Vault — the vaults themselves.
+// Forty-eight words a safecracker might find behind a vault door, grouped
+// by length: a dozen eight-letter words, a dozen nine-letter ones, a dozen
+// ten-letter ones and a dozen eleven-letter ones. Every word is uppercase,
+// because the dictionary the game checks against is uppercase too — a
+// lowercase vault word could never be stolen, so the case is load-bearing.
+// The pool is the only data here; the two helpers below are the only logic.
 
-// 8 letters
 export const VAULT_WORDS = [
   "BACKDOOR",
   "COMPUTER",
@@ -18,7 +19,6 @@ export const VAULT_WORDS = [
   "PASSWORD",
   "SANDWICH",
   "TROMBONE",
-  // 9 letters
   "ADVENTURE",
   "BUTTERFLY",
   "CHOCOLATE",
@@ -31,7 +31,6 @@ export const VAULT_WORDS = [
   "TELEPHONE",
   "SOMETHING",
   "WATERFALL",
-  // 10 letters
   "BASKETBALL",
   "BLACKBERRY",
   "BLACKSMITH",
@@ -44,7 +43,6 @@ export const VAULT_WORDS = [
   "TABLESPOON",
   "WATERMELON",
   "WONDERLAND",
-  // 11 letters
   "CELEBRATION",
   "CHALLENGING",
   "COMFORTABLE",
@@ -59,34 +57,30 @@ export const VAULT_WORDS = [
   "HANDWRITING",
 ];
 
-// Deal the next safe: a word this run has not cracked yet. When every word
-// has been used the deck reshuffles itself and deals from the full list.
+// Deal the next vault word: any pool word the game has not used yet. The
+// caller tracks what is used — as a Set when it keeps one, as an array
+// when it keeps a list — so both shapes are honoured here. Should the
+// caller ever exhaust the pool, the whole pool becomes fair game again
+// rather than the deal coming back empty.
 export function pickVaultWord(random, used) {
-  const fresh = VAULT_WORDS.filter((word) => !hasWord(used, word));
-  const pool = fresh.length > 0 ? fresh : VAULT_WORDS;
-  return pool[Math.floor(random() * pool.length)];
+  const alreadyUsed = (word) => {
+    if (used instanceof Set) return used.has(word);
+    if (Array.isArray(used)) return used.includes(word);
+    return false;
+  };
+  const fresh = VAULT_WORDS.filter((word) => !alreadyUsed(word));
+  const shelf = fresh.length > 0 ? fresh : VAULT_WORDS;
+  return shelf[Math.floor(random() * shelf.length)];
 }
 
-function hasWord(used, word) {
-  if (!used) return false;
-  if (typeof used.has === "function") return used.has(word);
-  return used.includes(word);
-}
-
-// Rig the alarm: two or three positions in the word, all different, so the
-// player can see exactly which tiles are wired before touching them.
+// Rig a vault word with its alarm tiles: two or three distinct positions,
+// returned as a Set so the world can test membership with .has(). A word
+// shorter than the rig is simply wired at every position it has.
 export function pickAlarmTiles(random, length) {
-  const positions = [];
-  for (let i = 0; i < length; i++) positions.push(i);
-  const wired = 2 + (random() < 0.5 ? 1 : 0);
-  const chosen = [];
-  for (let n = 0; n < wired; n++) {
-    const swap = n + Math.floor(random() * (positions.length - n));
-    const held = positions[n];
-    positions[n] = positions[swap];
-    positions[swap] = held;
-    chosen.push(positions[n]);
+  const wanted = Math.min(length, random() < 0.5 ? 2 : 3);
+  const wired = new Set();
+  while (wired.size < wanted) {
+    wired.add(Math.floor(random() * length));
   }
-  chosen.sort((a, b) => a - b);
-  return new Set(chosen);
+  return wired;
 }
