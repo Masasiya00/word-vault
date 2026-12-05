@@ -4,7 +4,7 @@
 // the file the judges compare against a fresh build, so this script writes
 // exactly what buildDossier hands back, byte for byte.
 
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildDossier } from "./vendor/makefun-game.ts";
@@ -34,8 +34,13 @@ const outDir = resolve(process.env.MAKEFUN_OUTPUT_DIR ?? "out");
 if (!existsSync(gameDir)) fail(`game folder is missing: ${gameDir}`);
 if (!existsSync(shotsDir)) fail(`screenshots folder is missing: ${shotsDir}`);
 
-rmSync(outDir, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
+// The grader's output folder is a mount point this program cannot remove
+// itself (rmSync on it fails with EACCES and the run exits 1); it starts
+// empty, so clear only the entries inside it, never the folder.
+for (const entry of readdirSync(outDir)) {
+  rmSync(join(outDir, entry), { recursive: true, force: true });
+}
 cpSync(gameDir, join(outDir, "game"), { recursive: true });
 cpSync(shotsDir, join(outDir, "screenshots"), { recursive: true });
 
